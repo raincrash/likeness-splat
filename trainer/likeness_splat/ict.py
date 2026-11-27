@@ -73,7 +73,7 @@ def load_ict(folder: str | Path, device: torch.device | str = "cpu") -> IctModel
     id_delta = arr("id_delta").astype(np.float32)
     identities = id_delta * np.asarray(meta["id_scales"], dtype=np.float32)[:, None, None]
 
-    t = lambda x, dt=torch.float32: torch.from_numpy(np.ascontiguousarray(x)).to(device=device, dtype=dt)  # noqa: E731
+    t = lambda x, dt=torch.float32: torch.from_numpy(np.array(x, copy=True)).to(device=device, dtype=dt)  # noqa: E731
     return IctModel(
         expression_names=list(names),
         parts=meta["parts"],
