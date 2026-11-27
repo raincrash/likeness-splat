@@ -10,6 +10,8 @@ dependencies = [
     "torch>=2.14.0",
     # Differentiable Gaussian rasterizer for Apple GPUs (MIT). Pinned to the reviewed commit.
     "metalsplat @ git+https://github.com/tchauffi/metalsplat@84e8c3a433f71c107e9387d3f72a765436c11f6e",
+    "lpips==0.1.4",
+    "torchvision>=0.29.2",
 ]
 
 [project.scripts]

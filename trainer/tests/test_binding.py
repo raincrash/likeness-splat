@@ -78,6 +78,9 @@ write_avatar(
     quat=np.tile([1.0, 0, 0, 0], (3, 1)), scale=np.full((3, 3), 0.5), color=np.array([[1.0, 0.5, 0]] * 3),
     opacity=np.array([0.0, 0.5, 1.0]), identity=[0.25], expression_names=["jawOpen"], parts=["face"],
     sh1=np.arange(27, dtype=np.float32).reshape(3, 3, 3) / 260 - 0.05,
-    extra={"expressionCorrection": {"gain": [1.5], "bias": [-0.1]}},
+    filter3d=np.array([0.001, 0.002, 0.0]),
+    dyn=np.arange(36, dtype=np.float32).reshape(3, 4, 3) / 700 - 0.02,
+    extra={"expressionCorrection": {"gain": [1.5], "bias": [-0.1]}, "camera": {"fovY": 12.5, "distance": 1.5},
+           "dynamicColor": {"map": [[0.5], [0.0], [0.0], [-0.5]]}},
 )
 raise SystemExit(1 if failures else 0)

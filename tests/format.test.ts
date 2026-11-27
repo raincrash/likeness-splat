@@ -16,6 +16,9 @@ check("quantised colour and opacity", a.color[0] === 255 && a.color[1] === 128 &
 check("view-dependent colour and expression correction", !!a.sh1 && a.sh1.length === 27 && Math.abs(a.sh1[0] + 0.05) < 1e-3
   && Math.abs(a.sh1[26] - (26 / 260 - 0.05)) < 1e-3 && a.header.expressionCorrection?.gain[0] === 1.5,
   `sh1[0] ${a.sh1?.[0]}, sh1[26] ${a.sh1?.[26]}`);
+check("expression-dependent colour", !!a.dyn && a.dyn.length === 36 && Math.abs(a.dyn[35] - (35 / 700 - 0.02)) < 2e-4
+  && a.header.dynamicColor?.map[3][0] === -0.5, `dyn[35] ${a.dyn?.[35]}`);
+check("smoothing filter and training camera", !!a.filter3d && Math.abs(a.filter3d[1] - 0.002) < 1e-7 && a.header.camera?.fovY === 12.5);
 let threw = false;
 try { parseAvatar(new ArrayBuffer(16)); } catch { threw = true; }
 check("rejects other files", threw);

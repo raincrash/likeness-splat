@@ -19,6 +19,8 @@ from pathlib import Path
 import numpy as np
 import torch
 import torch.nn.functional as F
+from metalsplat.camera import Camera
+from metalsplat.filter3d import apply_3d_filter, compute_3d_filter
 from metalsplat.losses import psnr, ssim
 from metalsplat.ops.project import project_gaussians
 from metalsplat.ops.rasterize import rasterize_gaussians
@@ -34,6 +36,9 @@ from .ict import load_ict
 # occlusion/blend meshes are hidden there).
 DEFAULT_PARTS = ["face", "head_neck", "mouth_socket", "gums_tongue", "teeth",
                  "eye_socket_left", "eye_socket_right", "iris_left", "iris_right"]
+
+# Rank of the expression-dependent colour.
+DYN_RANK = 4
 
 # The mouth interior: seen rarely (only with the mouth open), so it gets no view dependence, smaller
 # Gaussians, and extra weight in the loss around the mouth.
@@ -60,6 +65,9 @@ class Avatar(torch.nn.Module):
         # model space (A: 3 x RGB). The light is fixed relative to the camera, so this also captures shading
         # that changes as the head turns.
         self.sh1 = torch.nn.Parameter(torch.zeros(n, 3, 3, device=tri.device))
+        # Expression-dependent colour (low rank): colour += sum_k z_k D_k with z = M w, M a learnt (K x E)
+        # map from the expression weights. Wrinkles, fold shadows and the mouth darkening as it opens.
+        self.dyn = torch.nn.Parameter(torch.zeros(n, DYN_RANK, 3, device=tri.device))
 
     # Set by main(): bool per bound triangle, True for the mouth interior.
     interior_tris: torch.Tensor | None = None
@@ -74,11 +82,13 @@ class Avatar(torch.nn.Module):
     def effective_sh1(self) -> torch.Tensor:
         return self.sh1 * (~self.interior).float()[:, None, None]
 
-    def colors(self, view_dirs: torch.Tensor | None) -> torch.Tensor:
+    def colors(self, view_dirs: torch.Tensor | None, z: torch.Tensor | None = None) -> torch.Tensor:
         c = self.color
-        if view_dirs is None:
-            return c
-        return (c + torch.einsum("nk,nkc->nc", view_dirs, self.effective_sh1())).clamp(0, 1)
+        if view_dirs is not None:
+            c = c + torch.einsum("nk,nkc->nc", view_dirs, self.effective_sh1())
+        if z is not None:
+            c = c + torch.einsum("k,nkc->nc", z, self.dyn)
+        return c.clamp(0, 1)
 
     @property
     def scale(self) -> torch.Tensor:
@@ -142,11 +152,16 @@ _EYE = {}
 
 def render(avatar: Avatar, verts: torch.Tensor, btris: torch.Tensor, frame: Frame, width: int, height: int,
            background: torch.Tensor, camera: tuple[torch.Tensor, torch.Tensor] | None = None,
-           abs_grad: torch.Tensor | None = None, aux: dict | None = None) -> torch.Tensor:
+           abs_grad: torch.Tensor | None = None, aux: dict | None = None,
+           filter3d: torch.Tensor | None = None, z: torch.Tensor | None = None) -> torch.Tensor:
     """Renders the avatar. `abs_grad` accumulates each Gaussian's absolute screen-space gradient in backward
-    (densification); `aux`, if given, receives the projected radii (0 = not visible)."""
+    (densification); `aux`, if given, receives the projected radii (0 = not visible); `filter3d` is
+    Mip-Splatting's per-Gaussian 3D smoothing radius (metres)."""
     centre, R, k = triangle_frames(verts, btris)
     means, quats, scales = place(centre, R, k, avatar.tri, avatar.mean, avatar.quat, avatar.scale)
+    opacity = avatar.opacity
+    if filter3d is not None:
+        scales, opacity = apply_3d_filter(scales, opacity, filter3d)
     # Gaussians go to camera space here (not in metalsplat), so camera corrections get gradients too.
     R_wc, t_wc = camera if camera is not None else (frame.R_wc, frame.t_wc)
     view_dirs = F.normalize(means - (-R_wc.T @ t_wc), dim=-1) if avatar.view_dependent else None
@@ -162,8 +177,19 @@ def render(avatar: Avatar, verts: torch.Tensor, btris: torch.Tensor, frame: Fram
     )
     if aux is not None:
         aux["radii"] = radii
-    return rasterize_gaussians(means2d, depths, conics, avatar.opacity * comp, avatar.colors(view_dirs), radii, valid,
+    return rasterize_gaussians(means2d, depths, conics, opacity * comp, avatar.colors(view_dirs, z), radii, valid,
                                width, height, background=background, abs_grad_accum=abs_grad)
+
+
+@torch.no_grad()
+def smoothing_filter(avatar: Avatar, base: torch.Tensor, btris: torch.Tensor, frames: list[Frame], width: int,
+                     height: int) -> torch.Tensor:
+    """Mip-Splatting's 3D filter radius per Gaussian: the finest detail any training camera resolved there
+    (Gaussians placed on the neutral mesh; expressions move them only slightly)."""
+    centre, R, k = triangle_frames(base, btris)
+    means = place(centre, R, k, avatar.tri, avatar.mean, avatar.quat, avatar.scale)[0]
+    cams = [Camera(f.R_wc, f.t_wc, f.fx, f.fy, f.cx, f.cy, width, height) for f in frames[:: max(1, len(frames) // 150)]]
+    return compute_3d_filter(means, cams, near=0.05)
 
 
 def mouth_box(verts: torch.Tensor, mouth_verts: torch.Tensor, frame: Frame, R_wc: torch.Tensor, t_wc: torch.Tensor,
@@ -199,6 +225,15 @@ def main() -> None:
     ap.add_argument("--max-gaussians", type=int, default=200_000, help="densification budget")
     ap.add_argument("--densify-top", type=float, default=0.1,
                     help="fraction of visible Gaussians (highest screen-space gradient) split or cloned per round")
+    ap.add_argument("--mip-filter", choices=["on", "off"], default="off",
+                    help="Mip-Splatting 3D smoothing filter: no detail finer than the training cameras resolved, "
+                         "so the avatar stays clean when shown larger than it was captured")
+    ap.add_argument("--lpips-weight", type=float, default=0.1,
+                    help="weight of the LPIPS-VGG perceptual loss, ramped in after 30%% of training (0 to disable)")
+    ap.add_argument("--lpips-res", type=int, default=512,
+                    help="longest side of the crop the perceptual loss sees (smaller is faster but loses most of the gain)")
+    ap.add_argument("--dynamic-color", choices=["on", "off"], default="on",
+                    help="expression-dependent colour (wrinkles, fold shadows, mouth interior)")
     ap.add_argument("--mouth-weight", type=float, default=0.0,
                     help="extra L1 weight on the region around the mouth (0 to disable)")
     ap.add_argument("--parts", default=",".join(DEFAULT_PARTS))
@@ -269,8 +304,24 @@ def main() -> None:
     def corrected(w: torch.Tensor) -> torch.Tensor:
         return w * (1 + corr_g) + corr_b if corr_g is not None else w
 
+    dynamic = args.dynamic_color == "on"
+    dyn_map = torch.nn.Parameter(torch.zeros(DYN_RANK, n_e, device=device)) if dynamic else None
+    if dynamic:
+        torch.nn.init.normal_(dyn_map, std=0.3)  # z starts informative; the per-Gaussian directions start at zero
+
+    def dyn_z(w: torch.Tensor) -> torch.Tensor | None:
+        return dyn_map @ w if dyn_map is not None else None
+
+    lpips_fn = None
+    if args.lpips_weight > 0:
+        import lpips  # noqa: PLC0415 (heavy import, only when used)
+        lpips_fn = lpips.LPIPS(net="vgg", verbose=False).to(device).eval()
+        for p in lpips_fn.parameters():
+            p.requires_grad_(False)
+
     opt = torch.optim.Adam([
         *([{"params": [cams.w], "lr": 2e-4}, {"params": [cams.t], "lr": 5e-5}] if cams else []),
+        *([{"params": [dyn_map], "lr": 1e-3}, {"params": [avatar.dyn], "lr": 2.5e-3}] if dynamic else []),
         *([{"params": [corr_g, corr_b], "lr": 1e-3}] if correct else []),
         *([{"params": [dw], "lr": 2e-3}] if dw is not None else []),
         {"params": [avatar.mean], "lr": 2e-3, "name": "mean"},
@@ -286,6 +337,9 @@ def main() -> None:
     densify_every, densify_from, densify_until = 500, 500, int(args.iters * 0.6)
     grad_accum = torch.zeros(n, device=device)
     vis_count = torch.zeros(n, device=device)
+
+    mip = args.mip_filter == "on"
+    filt = smoothing_filter(avatar, base, btris, train, data.width, data.height) if mip else None
 
     history = []
     t_train = time.time()
@@ -308,10 +362,26 @@ def main() -> None:
         cam = cams.camera(fi, frame) if cams is not None and it > 300 else None
         aux: dict = {}
         pred = render(avatar, verts, btris, frame, data.width, data.height, bg, cam,
-                      abs_grad=grad_accum if densify_on else None, aux=aux)
+                      abs_grad=grad_accum if densify_on else None, aux=aux, filter3d=filt, z=dyn_z(weights))
         gt = target_image(frame, bg)
         l1 = (pred - gt).abs().mean()
         loss = 0.8 * l1 + 0.2 * (1 - ssim(pred, gt))
+        if lpips_fn is not None and it > 0.3 * args.iters:
+            # Perceptual loss on the head's box (LPIPS-VGG), ramped in over 10% of training.
+            ramp = min(1.0, (it - 0.3 * args.iters) / (0.1 * args.iters))
+            ys, xs = torch.nonzero(frame.image[..., 3] > 0, as_tuple=True)
+            if ys.numel():
+                y0, y1, x0, x1 = int(ys.min()), int(ys.max()) + 1, int(xs.min()), int(xs.max()) + 1
+                a = pred[y0:y1, x0:x1].permute(2, 0, 1)[None]
+                b = gt[y0:y1, x0:x1].permute(2, 0, 1)[None]
+                side = max(y1 - y0, x1 - x0)
+                if side > args.lpips_res:  # VGG on a smaller crop: most of the gain at a fraction of the cost
+                    s_ = args.lpips_res / side
+                    a = F.interpolate(a, scale_factor=s_, mode="bilinear", align_corners=False, antialias=True)
+                    b = F.interpolate(b, scale_factor=s_, mode="bilinear", align_corners=False, antialias=True)
+                loss = loss + ramp * args.lpips_weight * lpips_fn(a, b, normalize=True).mean()
+        if dynamic:
+            loss = loss + 1e-4 * avatar.dyn.square().sum(dim=(1, 2)).mean()
         if args.mouth_weight > 0:
             R_c, t_c = cam if cam is not None else (frame.R_wc, frame.t_wc)
             box = mouth_box(verts.detach(), mouth_verts, frame, R_c.detach(), t_c.detach(), data.width, data.height)
@@ -338,8 +408,12 @@ def main() -> None:
                                        max_gaussians=args.max_gaussians, generator=gen)
                 grad_accum = torch.zeros(avatar.tri.shape[0], device=device)
                 vis_count = torch.zeros(avatar.tri.shape[0], device=device)
+                if mip:
+                    filt = smoothing_filter(avatar, base, btris, train, data.width, data.height)
                 print(f"densify @ {it}: {st.before} -> {st.after} (split {st.split}, cloned {st.cloned}, pruned {st.pruned})",
                       flush=True)
+        if mip and it % 1000 == 0:
+            filt = smoothing_filter(avatar, base, btris, train, data.width, data.height)
         if it % args.log_every == 0 or it == args.iters:
             with torch.no_grad():
                 p = psnr(pred.clamp(0, 1), gt).item()
@@ -349,19 +423,39 @@ def main() -> None:
 
     # Evaluation on held-out frames (unseen expression + pose combinations), on black.
     black = torch.zeros(3, device=device)
-    scores, ssims, mouth_scores = [], [], []
+    scores, ssims, mouth_scores, zoom_scores, lpips_scores = [], [], [], [], []
+    lpips_eval = lpips_fn
+    if lpips_eval is None:
+        try:
+            import lpips  # noqa: PLC0415
+            lpips_eval = lpips.LPIPS(net="vgg", verbose=False).to(device).eval()
+        except Exception:  # noqa: BLE001 (metric only)
+            lpips_eval = None
     previews = []
     with torch.no_grad():
         for i, frame in enumerate(test):
             verts = ict.evaluate(base, corrected(frame.weights).clamp(-0.2, 1.2))
-            pred = render(avatar, verts, btris, frame, data.width, data.height, black).clamp(0, 1)
+            w_eval = corrected(frame.weights).clamp(-0.2, 1.2)
+            pred = render(avatar, verts, btris, frame, data.width, data.height, black, filter3d=filt,
+                          z=dyn_z(w_eval)).clamp(0, 1)
             gt = target_image(frame, black)
             scores.append(psnr(pred, gt).item())
             ssims.append(ssim(pred, gt).item())
+            if lpips_eval is not None:
+                lpips_scores.append(lpips_eval(pred.permute(2, 0, 1)[None], gt.permute(2, 0, 1)[None], normalize=True).item())
             box = mouth_box(verts, mouth_verts, frame, frame.R_wc, frame.t_wc, data.width, data.height)
             if box:
                 x0, y0, x1, y1 = box
                 mouth_scores.append(psnr(pred[y0:y1, x0:x1], gt[y0:y1, x0:x1]).item())
+            if i < 40:
+                # Shown larger than captured: render at 2x and compare with the upscaled frame. Detail finer
+                # than the training cameras resolved shows up here as speckle (Mip-Splatting's zoom-in test).
+                z = Frame(frame.R_wc, frame.t_wc, frame.fx * 2, frame.fy * 2, frame.cx * 2, frame.cy * 2,
+                          frame.weights, frame.image, frame.split, frame.file)
+                pred2 = render(avatar, verts, btris, z, data.width * 2, data.height * 2, black, filter3d=filt,
+                               z=dyn_z(w_eval)).clamp(0, 1)
+                gt2 = F.interpolate(gt.permute(2, 0, 1)[None], scale_factor=2, mode="bicubic", align_corners=False)
+                zoom_scores.append(psnr(pred2, gt2[0].permute(1, 2, 0).clamp(0, 1)).item())
             if i < 6:
                 previews.append(torch.cat([gt, pred], dim=1))
     metrics = {
@@ -372,11 +466,15 @@ def main() -> None:
         "test_psnr": float(np.mean(scores)) if scores else None,
         "test_ssim": float(np.mean(ssims)) if ssims else None,
         "test_mouth_psnr": float(np.mean(mouth_scores)) if mouth_scores else None,
+        "test_lpips_vgg": float(np.mean(lpips_scores)) if lpips_scores else None,
+        "test_zoom2x_psnr": float(np.mean(zoom_scores)) if zoom_scores else None,
         "gaussians_final": int(avatar.tri.shape[0]),
         "history": history,
     }
-    print(f"test: PSNR {metrics['test_psnr']:.2f} dB, SSIM {metrics['test_ssim']:.4f}, mouth PSNR "
-          f"{metrics['test_mouth_psnr'] or float('nan'):.2f} dB over {len(test)} held-out frames; "
+    print(f"test: PSNR {metrics['test_psnr']:.2f} dB, SSIM {metrics['test_ssim']:.4f}, "
+          f"LPIPS {metrics['test_lpips_vgg'] if metrics['test_lpips_vgg'] is not None else float('nan'):.4f}, mouth PSNR "
+          f"{metrics['test_mouth_psnr'] or float('nan'):.2f} dB, 2x zoom PSNR {metrics['test_zoom2x_psnr'] or float('nan'):.2f} dB "
+          f"over {len(test)} held-out frames; "
           f"{metrics['gaussians_final']} Gaussians, trained in {metrics['train_seconds']:.0f} s", flush=True)
     (out / "metrics.json").write_text(json.dumps(metrics, indent=2))
     if previews:
@@ -395,10 +493,18 @@ def main() -> None:
             color=avatar.color.cpu().numpy(),
             opacity=avatar.opacity.cpu().numpy(),
             sh1=avatar.effective_sh1().cpu().numpy() if avatar.view_dependent else None,
+            filter3d=filt.cpu().numpy() if filt is not None else None,
+            dyn=avatar.dyn.cpu().numpy() if dynamic else None,
             identity=data.identity.cpu().tolist(),
             expression_names=ict.expression_names,
             parts=parts,
             extra={
+                # The training lens and distance: the viewer frames the avatar the way it was captured.
+                "camera": {
+                    "fovY": math.degrees(2 * math.atan(data.height / 2 / float(np.median([f.fy for f in train])))),
+                    "distance": float(np.median([(-f.R_wc.T @ f.t_wc).norm().item() for f in train])),
+                },
+                **({"dynamicColor": {"map": dyn_map.cpu().tolist()}} if dynamic else {}),
                 "trainedOn": Path(args.data).name,
                 "testPsnr": metrics["test_psnr"],
                 **({"expressionCorrection": {"gain": (1 + corr_g).cpu().tolist(), "bias": corr_b.cpu().tolist()}}

@@ -33,7 +33,7 @@ def quat_to_matrix(q: torch.Tensor) -> torch.Tensor:
 
 
 # Parameters that are per-Gaussian rows (first dimension N), and the buffer that binds them.
-PARAMS = ["mean", "log_scale", "quat", "color_raw", "opacity_raw", "sh1"]
+PARAMS = ["mean", "log_scale", "quat", "color_raw", "opacity_raw", "sh1", "dyn"]
 
 
 @torch.no_grad()
@@ -71,12 +71,13 @@ def densify_and_prune(
     split_idx = (cand & large).nonzero(as_tuple=True)[0]
     clone_idx = (cand & ~large).nonzero(as_tuple=True)[0]
 
-    rows: dict[str, list[torch.Tensor]] = {p: [getattr(avatar, p).data] for p in PARAMS}
+    params = [p for p in PARAMS if hasattr(avatar, p)]
+    rows: dict[str, list[torch.Tensor]] = {p: [getattr(avatar, p).data] for p in params}
     tri_rows = [avatar.tri]
     sources = [torch.arange(n, device=device)]
 
     if clone_idx.numel():
-        for p in PARAMS:
+        for p in params:
             rows[p].append(getattr(avatar, p).data[clone_idx])
         tri_rows.append(avatar.tri[clone_idx])
         sources.append(torch.full((clone_idx.numel(),), -1, device=device, dtype=torch.long))
@@ -87,15 +88,15 @@ def densify_and_prune(
         s = scale[split_idx]
         for _ in range(2):
             eps = torch.randn(split_idx.numel(), 3, device="cpu", generator=generator).to(device)
-            child = {p: getattr(avatar, p).data[split_idx].clone() for p in PARAMS}
+            child = {p: getattr(avatar, p).data[split_idx].clone() for p in params}
             child["mean"] = child["mean"] + torch.einsum("nij,nj->ni", rot, eps * s)
             child["log_scale"] = (s / 1.6).log()
-            for p in PARAMS:
+            for p in params:
                 rows[p].append(child[p])
             tri_rows.append(avatar.tri[split_idx])
             sources.append(torch.full((split_idx.numel(),), -1, device=device, dtype=torch.long))
 
-    cat = {p: torch.cat(rows[p]) for p in PARAMS}
+    cat = {p: torch.cat(rows[p]) for p in params}
     tri = torch.cat(tri_rows)
     source = torch.cat(sources)
 

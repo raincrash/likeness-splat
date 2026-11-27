@@ -12,6 +12,11 @@ export interface AvatarHeader {
   sh1Scale?: number;
   /** Per-expression correction of tracked weights: w' = w * gain + bias. */
   expressionCorrection?: { gain: number[]; bias: number[] };
+  /** Expression-dependent colour: z = map · w (map is K x E), colour += Σ z_k D_k. */
+  dynamicColor?: { map: number[][] };
+  dynScale?: number;
+  /** The training lens (vertical field of view, degrees) and camera distance (metres). */
+  camera?: { fovY: number; distance: number };
   [extra: string]: unknown;
 }
 
@@ -31,6 +36,10 @@ export interface SplatAvatar {
   opacity: Uint8Array;
   /** View-dependent colour, 9 per Gaussian (rows for d.x, d.y, d.z; RGB each), or null. */
   sh1: Float32Array | null;
+  /** Mip-Splatting 3D smoothing radius per Gaussian (metres), or null. */
+  filter3d: Float32Array | null;
+  /** Expression-dependent colour directions, K x 3 per Gaussian, or null. */
+  dyn: Float32Array | null;
 }
 
 const MAGIC = "LSPLAT01";
@@ -62,6 +71,10 @@ export function parseAvatar(buf: ArrayBuffer): SplatAvatar {
     color: view("color", Uint8Array, 3),
     opacity: view("opacity", Uint8Array, 1),
     sh1: header.arrays.sh1 ? Float32Array.from(view("sh1", Int8Array, 9), (q) => (q / 127) * (header.sh1Scale ?? 1)) : null,
+    filter3d: header.arrays.filter3d ? view("filter3d", Float32Array, 1) : null,
+    dyn: header.arrays.dyn
+      ? Float32Array.from(view("dyn", Int8Array, header.arrays.dyn.shape[1] * 3), (q) => (q / 127) * (header.dynScale ?? 1))
+      : null,
   };
 }
 
