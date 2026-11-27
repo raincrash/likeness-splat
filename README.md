@@ -14,13 +14,13 @@
 <p align="center">
   <img src="docs/images/splat-expression.jpg" width="100%" alt="A Gaussian-splat head rendered in the browser with an open-mouth smile and raised brows" />
 </p>
-<p align="center"><sub>46k Gaussians bound to the ICT-FaceKit mesh, rendered in the browser viewer with an expression it never saw in training.</sub></p>
+<p align="center"><sub>Gaussians bound to the ICT-FaceKit mesh, rendered in the browser viewer with an expression it never saw in training.</sub></p>
 
 > [!IMPORTANT]
-> **A live 3D Gaussian Splatting avatar on top of likeness's tracking.** Each Gaussian rides on one triangle
+> **A live 3D Gaussian Splatting avatar on top of likeness's tracking.** Each Gaussian rides on a triangle
 > of the ICT-FaceKit face mesh (the GaussianAvatars idea, on an MIT-licensed model instead of FLAME). likeness
 > tracks expression weights and head pose from any video source; the mesh deforms; the splats follow. Training
-> runs on an Apple-silicon GPU in about 90 seconds; rendering takes under a millisecond per frame in WebGL2.
+> runs on an Apple-silicon GPU in 1.5 to 6 minutes; the browser poses and renders 137k Gaussians in about 3.4 ms.
 
 ## How it works
 
@@ -58,10 +58,13 @@ combinations), 6000 steps.
 
 | Training data | Held-out PSNR | SSIM | Training time |
 |---|---|---|---|
-| Synthetic, ground-truth cameras and weights | **30.5 dB** | **0.974** | 77 s (13 ms/step) |
+| Synthetic, ground-truth cameras and weights | **32.6 dB** | **0.982** | 88 s (15 ms/step) |
 | Same images, tracked by likeness (default settings, true field of view) | 21.0 dB | 0.904 | 83 s |
 | Tracked with faithful settings (`FAITHFUL_DRIVE`) | 21.7 dB | 0.914 | 82 s |
 | Tracked, faithful, per-frame expression refinement | 21.6 dB | 0.913 | 100 s |
+
+The tracked rows predate view-dependent colour (which took the ground-truth row from 30.5 to 32.6 dB: the
+synthetic head is lit by fixed directional lights, so its shading changes with every head turn).
 
 <p align="center">
   <img src="docs/images/held-out.jpg" width="100%" alt="Held-out frames: ground truth next to the avatar trained on ground truth" />
@@ -77,7 +80,7 @@ expression refinement (sharper features and silhouette, at the same score).</sub
 What the numbers say:
 
 - **The renderer and binding are not the bottleneck.** With exact cameras and weights the avatar reproduces
-  unseen expressions and poses at 30.5 dB.
+  unseen expressions and poses at 32.6 dB.
 - **Tracking accuracy is.** Held-out frames are posed with tracked weights, which differ from the truth by 0.09
   on average; that, not the splats, costs most of the 9 dB. likeness's default settings exaggerate expressions
   for stylised avatars; driving and training with geometrically faithful settings halves the jaw error
@@ -86,6 +89,14 @@ What the numbers say:
   but gives a visibly sharper avatar. Per-frame camera refinement did not help after PnP, so it's off by default.
 - The synthetic performer is the same ICT model the tracker fits, without hair or skin texture, so real faces
   will look different, in both directions: richer texture to learn, harder tracking.
+
+**Real data.** On subject `person_0004` of the [INSTA](https://github.com/Zielon/INSTA) dataset (1500 masked
+512×512 frames of a consenting study participant), tracked by likeness with the sequence's true intrinsics:
+1465 frames tracked, 1319 for training. With `--per-tri 3 --iters 12000` (137k Gaussians, 6 minutes):
+**26.6 dB PSNR, SSIM 0.919 on 146 held-out frames** (one Gaussian per triangle and 6000 steps: 25.9 dB, 0.912,
+in under 2 minutes). Hair, skin, head pose and mouth shapes reproduce well; fine skin texture is softer than in
+the footage and the mouth interior is noisy. INSTA's licence is non-commercial research only and doesn't
+allow passing on derived work, so no renders or avatar of that subject are included here.
 
 Viewer cost at 1890×1292 with 137k Gaussians: 1.5 ms of CPU per tracked frame (mesh and triangle frames), and
 3.4 ms for a full update (pose, re-sort, render).
@@ -116,7 +127,7 @@ trained on the synthetic dataset, loads by default; **Avatar…** opens another 
    cd trainer
    uv run likeness-splat-train ../data/me --out ../runs/me
    ```
-   About 90 seconds for 6000 steps. It prints held-out PSNR and SSIM, and writes `runs/me/avatar.lsplat`,
+   About 90 seconds for 6000 steps (add `--per-tri 3 --iters 12000` for the best quality, about 6 minutes). It prints held-out PSNR and SSIM, and writes `runs/me/avatar.lsplat`,
    `test-previews.png` (ground truth | render) and `metrics.json`.
 3. **Drive it.** Load `runs/me/avatar.lsplat` with **Avatar…**, or copy it to `public/avatars/` and open
    `/?avatar=./avatars/me.lsplat`.
