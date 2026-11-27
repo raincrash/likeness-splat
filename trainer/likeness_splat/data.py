@@ -57,7 +57,7 @@ def load_dataset(folder: str | Path, expression_names: list[str], device: torch.
                 t_wc=torch.tensor(f["t_wc"], dtype=torch.float32, device=device),
                 fx=float(f["fx"]), fy=float(f["fy"]), cx=float(f["cx"]), cy=float(f["cy"]),
                 weights=torch.from_numpy(weights).to(device),
-                image=torch.from_numpy(np.asarray(img)).to(device),
+                image=torch.from_numpy(np.array(img)).to(device),
                 split=f.get("split", "train"),
                 file=f["file"],
             )
