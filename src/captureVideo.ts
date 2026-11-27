@@ -4,7 +4,7 @@
 import { FilesetResolver, ImageSegmenter } from "@mediapipe/tasks-vision";
 import type { LikenessTracker } from "likeness";
 import { putFile, type Dataset, type DatasetFrame } from "./dataset.js";
-import { posedLandmarks, refinePose } from "./pnp.js";
+import { observedLandmarks, refineFrame } from "./expressionFit.js";
 
 const WASM_URL = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm";
 const SEGMENTER_URL =
@@ -147,16 +147,9 @@ export async function captureFromVideo(video: HTMLVideoElement, tracker: Likenes
     pending.push(new Promise<Blob>((ok, fail) => crop.toBlob((b) => (b ? ok(b) : fail(new Error("toBlob failed"))), "image/png"))
       .then((b) => putFile(opts.dataset, file, b)));
 
-    // Camera from the tracked pose, then refined so the landmark model projects onto MediaPipe's 2D
-    // landmarks (see pnp.ts), then cropped.
-    const full = cameraFromHead(head, tr.focalPx, W, H, { x: 0, y: 0, size: 1, out: 1 });
-    const model = tr.landmarks;
-    const observed = new Float32Array(model.count * 2);
-    model.mpIndex.forEach((mp, i) => {
-      observed[i * 2] = lm[mp].x * W;
-      observed[i * 2 + 1] = lm[mp].y * H;
-    });
-    const refined = refinePose(full, posedLandmarks(model, tr.ictNames, tr.ictWeights), observed);
+    // Camera from the tracked pose, refined by PnP, with the mouth and jaw refit to MediaPipe's 2D
+    // landmarks (expressionFit.ts), then cropped.
+    const { cam: refined, weights: fitted } = refineFrame(head, tr, observedLandmarks(tr.landmarks, lm, W, H), W, H);
     const s = SIZE / side;
     return [{
       file,
@@ -166,7 +159,7 @@ export async function captureFromVideo(video: HTMLVideoElement, tracker: Likenes
       fy: refined.fy * s,
       cx: (refined.cx - sx) * s,
       cy: (refined.cy - sy) * s,
-      weights: Array.from(tr.ictWeights, (w) => +w.toFixed(5)),
+      weights: Array.from(fitted, (w) => +w.toFixed(5)),
       split: index % 10 === 9 ? "test" : "train",
     }];
   }

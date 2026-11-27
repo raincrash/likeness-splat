@@ -2,9 +2,8 @@
 // the camera comes from the tracked head pose refined by PnP, and the mask is the image's alpha
 // channel (sequences with the background already removed) or MediaPipe's selfie segmenter otherwise.
 import type { LikenessTracker } from "likeness";
-import { cameraFromHead } from "./captureVideo.js";
 import { putFile, type Dataset, type DatasetFrame } from "./dataset.js";
-import { posedLandmarks, refinePose } from "./pnp.js";
+import { observedLandmarks, refineFrame } from "./expressionFit.js";
 
 export interface SequenceFrame {
   name: string;
@@ -87,14 +86,8 @@ export async function captureFromImages(frames: SequenceFrame[], tracker: Likene
       img.close();
       continue;
     }
-    const cam = cameraFromHead(frame.face.head, tracker.focalPx, W, H, { x: 0, y: 0, size: 1, out: 1 });
-    if (opts.principal) [cam.cx, cam.cy] = opts.principal;
-    const observed = new Float32Array(lm.count * 2);
-    lm.mpIndex.forEach((mp, k) => {
-      observed[k * 2] = norm[mp].x * W;
-      observed[k * 2 + 1] = norm[mp].y * H;
-    });
-    const refined = refinePose(cam, posedLandmarks(lm, tracker.ictNames, tracker.ictWeights), observed);
+    // Camera from the tracked pose, refined by PnP, with the mouth and jaw refit to the 2D landmarks.
+    const { cam: refined, weights: fitted } = refineFrame(frame.face.head, tracker, observedLandmarks(lm, norm, W, H), W, H, opts.principal);
     const s = OUT / W;
 
     let file: string;
@@ -118,7 +111,7 @@ export async function captureFromImages(frames: SequenceFrame[], tracker: Likene
       fy: refined.fy * s,
       cx: refined.cx * s,
       cy: refined.cy * s,
-      weights: Array.from(tracker.ictWeights, (w) => +w.toFixed(5)),
+      weights: Array.from(fitted, (w) => +w.toFixed(5)),
       split: result.length % 10 === 9 ? "test" : "train",
     });
     if (result.length % 50 === 0) say(`${result.length} frames`);
