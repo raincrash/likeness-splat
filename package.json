@@ -1,0 +1,26 @@
+{
+  "name": "likeness-splat",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Gaussian-splat head avatars driven live in the browser by likeness face tracking",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "assets": "node scripts/copy-assets.mjs",
+    "dev": "npm run assets && vite",
+    "build": "npm run assets && tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "tsc -p tsconfig.test.json && node .test-build/tests/binding.test.js && node .test-build/tests/format.test.js"
+  },
+  "dependencies": {
+    "@mediapipe/tasks-vision": "^1.2.3",
+    "likeness": "github:raincrash/likeness",
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "@types/three": "^0.187.0",
+    "typescript": "5.9.3",
+    "vite": "4.5.14"
+  }
+}

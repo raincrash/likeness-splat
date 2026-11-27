@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>likeness-splat</title>
+    <style>
+      :root { color-scheme: dark; --bg: #0b0d12; --panel: #12151c; --line: #232833; --fg: #e6e9ef; --muted: #8a93a6; --accent: #3b82f6; }
+      * { box-sizing: border-box; }
+      html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 14px/1.4 system-ui, sans-serif; }
+      body { display: grid; grid-template-rows: auto 1fr; }
+      header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line); background: var(--panel); }
+      header h1 { font-size: 15px; margin: 0 12px 0 0; letter-spacing: 0.02em; }
+      header h1 span { color: var(--accent); }
+      button, label.btn { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--line); background: #1a1f29; color: var(--fg); cursor: pointer; }
+      button.primary { background: var(--accent); border-color: var(--accent); color: white; }
+      button:disabled { opacity: 0.5; cursor: default; }
+      label.check { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+      input[type="file"] { display: none; }
+      .spacer { flex: 1; }
+      #stats { font: 12px ui-monospace, monospace; color: var(--muted); white-space: pre; }
+      main { position: relative; min-height: 0; }
+      #stage { position: absolute; inset: 0; }
+      #pip { position: absolute; left: 14px; bottom: 14px; width: 240px; border-radius: 8px; border: 1px solid var(--line); background: #000; transform: scaleX(-1); }
+      #pip.unmirrored { transform: none; }
+      #msg { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); pointer-events: none; text-align: center; padding: 24px; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>likeness<span>-splat</span></h1>
+      <button id="webcam" class="primary">Webcam</button>
+      <label class="btn">Video file<input id="file" type="file" accept="video/*" /></label>
+      <button id="demo">Demo performer</button>
+      <label class="btn">Avatar…<input id="avatarFile" type="file" accept=".lsplat" /></label>
+      <label class="check"><input id="mirror" type="checkbox" checked /> Mirror</label>
+      <label class="check"><input id="pose" type="checkbox" checked /> Head pose</label>
+      <span class="spacer"></span>
+      <div id="stats"></div>
+    </header>
+    <main>
+      <div id="stage"></div>
+      <video id="pip" muted playsinline></video>
+      <div id="msg">Loading…</div>
+    </main>
+    <script type="module" src="./src/viewer.ts"></script>
+  </body>
+</html>

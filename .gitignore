@@ -1,0 +1,11 @@
+node_modules
+dist
+.test-build
+public/likeness
+data
+runs
+trainer/.venv
+__pycache__
+*.pyc
+.DS_Store
+.claude

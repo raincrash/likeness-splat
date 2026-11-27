@@ -1,0 +1,82 @@
+"""The avatar file read by the browser viewer (src/format.ts).
+
+    "LSPLAT01"                 8 bytes magic
+    uint32 little-endian       header length in bytes
+    header                     UTF-8 JSON, padded with spaces to a multiple of 4 bytes
+    arrays                     little-endian, at header["arrays"][name]["offset"] from the start of the data
+
+header = {
+  "version": 1, "count": N,
+  "triangleCount": T,             bound triangles: the ICT triangles of "parts", part by part, in ict.json
+                                  order (Gaussian.tri indexes this list)
+  "identity": [...],              ICT identity coefficients the avatar was trained with
+  "expressionNames": [...],       ICT expression order the avatar expects
+  "parts": [...],                 ICT parts the Gaussians are bound to
+  "arrays": { name: { "dtype", "offset", "shape" } }
+}
+arrays: tri uint32 (N), mean float32 (N, 3) local, quat float32 (N, 4) local, unit, w x y z,
+        scale float32 (N, 3) local, linear, color uint8 (N, 3) sRGB, opacity uint8 (N)
+"""
+
+from __future__ import annotations
+
+import json
+import struct
+from pathlib import Path
+
+import numpy as np
+
+MAGIC = b"LSPLAT01"
+
+
+def write_avatar(
+    path: str | Path,
+    *,
+    triangle_count: int,
+    tri: np.ndarray,
+    mean: np.ndarray,
+    quat: np.ndarray,
+    scale: np.ndarray,
+    color: np.ndarray,
+    opacity: np.ndarray,
+    identity: list[float],
+    expression_names: list[str],
+    parts: list[str],
+    extra: dict | None = None,
+) -> int:
+    arrays = {
+        "tri": np.ascontiguousarray(tri, dtype="<u4"),
+        "mean": np.ascontiguousarray(mean, dtype="<f4"),
+        "quat": np.ascontiguousarray(quat, dtype="<f4"),
+        "scale": np.ascontiguousarray(scale, dtype="<f4"),
+        "color": np.ascontiguousarray(np.clip(np.round(color * 255), 0, 255), dtype="u1"),
+        "opacity": np.ascontiguousarray(np.clip(np.round(opacity * 255), 0, 255), dtype="u1"),
+    }
+    layout, offset = {}, 0
+    for name, a in arrays.items():
+        offset += (-offset) % 4
+        layout[name] = {"dtype": {"<u4": "uint32", "<f4": "float32", "|u1": "uint8"}[a.dtype.str], "offset": offset, "shape": list(a.shape)}
+        offset += a.nbytes
+    header = {
+        "version": 1,
+        "count": int(tri.shape[0]),
+        "triangleCount": int(triangle_count),
+        "identity": [float(x) for x in identity],
+        "expressionNames": list(expression_names),
+        "parts": list(parts),
+        "arrays": layout,
+        **(extra or {}),
+    }
+    hb = json.dumps(header, separators=(",", ":")).encode()
+    hb += b" " * ((-len(hb)) % 4)
+    with open(path, "wb") as f:
+        f.write(MAGIC)
+        f.write(struct.pack("<I", len(hb)))
+        f.write(hb)
+        pos = 0
+        for name, a in arrays.items():
+            pad = layout[name]["offset"] - pos
+            f.write(b"\0" * pad)
+            f.write(a.tobytes())
+            pos = layout[name]["offset"] + a.nbytes
+    return 12 + len(hb) + pos

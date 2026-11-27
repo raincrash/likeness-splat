@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>likeness-splat: capture</title>
+    <style>
+      :root { color-scheme: dark; --bg: #0b0d12; --fg: #e6e9ef; --muted: #8a93a6; --accent: #3b82f6; }
+      body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.5 system-ui, sans-serif; }
+      main { display: flex; gap: 24px; padding: 24px; flex-wrap: wrap; }
+      #stage { width: 512px; height: 512px; background: repeating-conic-gradient(#1a1d24 0 25%, #12141a 0 50%) 0 0 / 24px 24px; }
+      .panel { max-width: 420px; display: grid; gap: 12px; align-content: start; }
+      label { display: grid; gap: 4px; color: var(--muted); }
+      input { font: inherit; padding: 6px 8px; background: #151821; color: var(--fg); border: 1px solid #262b36; border-radius: 6px; }
+      button { font: inherit; padding: 8px 14px; background: var(--accent); color: white; border: 0; border-radius: 6px; cursor: pointer; }
+      button:disabled { opacity: 0.5; cursor: default; }
+      label.btn { padding: 8px 14px; background: #1a1f29; border: 1px solid #262b36; border-radius: 6px; color: var(--fg); cursor: pointer; }
+      #log, #vlog { color: var(--muted); white-space: pre-wrap; font: 12px/1.5 ui-monospace, monospace; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div id="stage"></div>
+      <div class="panel">
+        <h2 style="margin: 0">Synthetic dataset</h2>
+        <p style="margin: 0; color: var(--muted)">
+          Renders likeness's built-in head with random expressions and head poses and writes each frame, with its exact
+          camera and expression weights, to <code>data/&lt;name&gt;/</code>. Every tenth frame is held out for testing.
+        </p>
+        <label>Dataset name <input id="name" value="synthetic" /></label>
+        <label>Frames <input id="count" type="number" value="600" min="20" step="10" /></label>
+        <label>Seed <input id="seed" type="number" value="1" /></label>
+        <button id="run">Capture</button>
+        <div id="log"></div>
+        <h2 style="margin: 16px 0 0">From a video</h2>
+        <p style="margin: 0; color: var(--muted)">
+          For your own avatar: 1&ndash;2 minutes of one face, starting with ~2 s of a relaxed, neutral face, then turning
+          the head (about &plusmn;40&deg;), talking and making expressions, in even light. likeness tracks each frame;
+          hair and skin are masked with MediaPipe's selfie segmenter.
+        </p>
+        <label>Dataset name <input id="vname" value="me" /></label>
+        <label class="btn" style="justify-self: start">Choose video file<input id="vfile" type="file" accept="video/*" hidden /></label>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap">
+          <button id="vcam">Record webcam (90 s)</button>
+          <button id="vdemo">Demo performer (test)</button>
+          <button id="vstop" disabled>Stop</button>
+        </div>
+        <video id="vpreview" muted playsinline style="width: 100%; border-radius: 6px; background: #000"></video>
+        <div id="vlog"></div>
+      </div>
+    </main>
+    <script type="module" src="./src/capture.ts"></script>
+  </body>
+</html>

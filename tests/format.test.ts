@@ -1,0 +1,19 @@
+// src/format.ts reads what trainer/likeness_splat/export.py writes (fixture from trainer/tests/test_binding.py).
+import { readFileSync } from "node:fs";
+import { parseAvatar } from "../src/format.js";
+
+let failures = 0;
+function check(name: string, ok: boolean, detail = "") {
+  console.log(`${ok ? "ok  " : "FAIL"} ${name}${detail ? ` (${detail})` : ""}`);
+  if (!ok) failures++;
+}
+const b = readFileSync("tests/fixtures/tiny.lsplat");
+const a = parseAvatar(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength));
+check("header", a.header.count === 3 && a.header.triangleCount === 7 && a.header.parts[0] === "face" && a.header.identity[0] === 0.25);
+check("arrays", a.tri[1] === 3 && Math.abs(a.mean[4] - 0.4) < 1e-6 && a.quat[4] === 1 && a.scale[8] === 0.5,
+  `tri ${Array.from(a.tri)}, mean[4] ${a.mean[4]}`);
+check("quantised colour and opacity", a.color[0] === 255 && a.color[1] === 128 && a.color[2] === 0 && a.opacity[1] === 128 && a.opacity[2] === 255);
+let threw = false;
+try { parseAvatar(new ArrayBuffer(16)); } catch { threw = true; }
+check("rejects other files", threw);
+if (failures) process.exit(1);
