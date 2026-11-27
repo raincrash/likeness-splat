@@ -1,0 +1,112 @@
+# How it works
+
+likeness-splat is a GaussianAvatars-style head avatar: 3D Gaussians bound to the triangles of a parametric
+face mesh, so they move with the mesh as it is posed. The mesh is [ICT-FaceKit](https://github.com/ICT-VGL/ICT-FaceKit)
+(MIT) rather than FLAME, which keeps the whole stack permissively licensed, and the mesh is driven by
+[likeness](https://github.com/raincrash/likeness), which tracks ICT expression weights and head pose from any
+video source.
+
+```mermaid
+flowchart LR
+  subgraph capture["Capture (browser)"]
+    src["webcam, video file,<br/>image sequence, synthetic"] --> trk["likeness tracking<br/>weights, pose, identity"]
+    trk --> pnp["PnP camera<br/>refinement"]
+    src --> mask["mask<br/>(alpha or segmenter)"]
+  end
+  pnp & mask --> ds[("dataset<br/>frames + cameras + weights")]
+  subgraph train["Train (Apple GPU)"]
+    ds --> fit["pose mesh, place Gaussians,<br/>rasterise (metalsplat), L1 + D-SSIM"]
+  end
+  fit --> file[(".lsplat avatar")]
+  subgraph view["View (browser)"]
+    live["likeness tracking<br/>(Web Workers)"] --> pose["mesh + triangle frames<br/>(CPU, ~1.5 ms)"]
+    file --> gpu
+    pose --> gpu["place, project, sort, blend<br/>(WebGL2)"]
+  end
+```
+
+## Binding Gaussians to triangles
+
+For a triangle with vertices A, B, C:
+
+| | |
+|---|---|
+| centre | T = (A + B + C) / 3 |
+| frame | e0 = normalize(B − A), n = normalize((B − A) × (C − A)), e1 = n × e0, R = [e0 e1 n] |
+| size | k = √(‖(B − A) × (C − A)‖ / 2), the square root of its area |
+
+A Gaussian stores a local mean m, rotation q and scale s, and is placed with
+
+```
+mean = T + k R m        rotation = R q        scale = k s
+```
+
+so its world covariance is k² R (q S² qᵀ) Rᵀ. Two regularisers from GaussianAvatars keep each Gaussian on
+its triangle, so it deforms with the face instead of floating: ‖m‖ beyond one triangle size, and scales above
+0.6 of it, are penalised.
+
+The maths is implemented twice, in [`src/binding.ts`](../src/binding.ts) for the viewer and
+[`trainer/likeness_splat/binding.py`](../trainer/likeness_splat/binding.py) for training. A shared fixture
+written by the Python tests checks that the viewer places every Gaussian where the trainer did: means within
+1e-8 m and covariances within 1e-7, relative.
+
+## Capture
+
+A dataset is a folder of 512×512 RGBA frames (alpha is the head's mask) and a `frames.json` with each frame's
+pinhole camera (OpenCV convention) and its 57 ICT expression weights. See [Training](training.md) for the
+format and the ways to make one.
+
+**Tracked capture.** likeness tracks each frame for expression weights, head pose and the face's identity
+shape. Two things matter for training:
+
+- **Faithful expression settings.** likeness's defaults exaggerate expressions (gain 1.2, mouth ×2, lip motion
+  ×1.8) so stylised avatars read well. A photoreal avatar needs weights that match the face geometrically, so
+  capture and viewer share `FAITHFUL_DRIVE` ([`src/tracking.ts`](../src/tracking.ts)): gains of 1 and
+  likeness's full-face landmark refinement. On ground truth this halves the jaw error (0.20 → 0.11).
+- **PnP camera refinement.** likeness's head pose comes from a similarity fit that also uses MediaPipe's
+  landmark depths, which are only relative; the face's distance comes out 10–25% too close. Each tracked camera
+  is refined with a Levenberg–Marquardt perspective fit of likeness's landmark model, posed with the frame's
+  weights, against MediaPipe's 2D landmarks ([`src/pnp.ts`](../src/pnp.ts)). On ground truth this halves the
+  mesh misalignment (22 → 12 px at 512 px) and brings depth within about 3%.
+
+The focal length comes from an assumed field of view (65° for webcams) or the dataset's own intrinsics, which
+matters for research datasets cropped from long-lens footage.
+
+## Training
+
+[`trainer/likeness_splat/train.py`](../trainer/likeness_splat/train.py), PyTorch on the Apple GPU through
+[metalsplat](https://github.com/tchauffi/metalsplat), a differentiable Gaussian rasteriser written in Metal.
+
+Each step picks a frame, poses the ICT mesh with its weights (dense expression basis on the GPU), computes the
+triangle frames, places the Gaussians, transforms them into the camera, and rasterises them over a random
+background colour, so the silhouette (alpha) is learnt too. The loss is 0.8 L1 + 0.2 D-SSIM plus the binding
+regularisers. Gaussians are transformed into camera space in PyTorch rather than inside the rasteriser, so
+per-frame camera corrections can receive gradients.
+
+- **View-dependent colour.** Each Gaussian adds a degree-1 term in the direction from the camera, expressed in
+  model space. The capture light is fixed relative to the camera, so this learns shading that changes as the
+  head turns: +2.1 dB on the synthetic set, which is lit by directional lights.
+- **Per-frame expression refinement** (tracked data). Each training frame's weights get a small learnt
+  offset, regularised towards the tracked value, so the avatar fits the face rather than the tracking noise.
+  It sharpens the avatar visibly; it can't help new frames.
+- **Expression correction** (tracked data). A per-expression gain and offset on tracked weights, w′ = w·g + b,
+  captures what tracking gets consistently wrong. It's stored with the avatar and applied when driving it.
+- **Per-frame camera refinement** is available (`--refine-cameras`) but off by default: after PnP it didn't
+  help.
+
+Training resolution is 512×512 at about 15 ms per step for 46k Gaussians.
+
+## Viewer
+
+[`src/splatRenderer.ts`](../src/splatRenderer.ts) draws one instanced quad per Gaussian in three.js
+(WebGL2).
+
+- **Posing on the GPU.** Static Gaussian data (triangle index, local mean and covariance, colour, view-dependent
+  term) lives in float textures. Each tracked frame, the CPU evaluates the mesh and the bound triangles' frames
+  (about 1.5 ms, whatever the number of Gaussians) and uploads them; the vertex shader places each Gaussian.
+- **Projection** matches the trainer: pinhole EWA splatting with a 0.3 px² low-pass and Mip-Splatting's
+  opacity compensation, colours written as sRGB.
+- **Sorting.** A back-to-front 16-bit counting sort, re-run when the mesh or the view changes. Depths come from
+  per-triangle coefficients (depth = d₀ + a·m), so Gaussians are never placed on the CPU.
+
+With 137k Gaussians at 1890×1292, a full update (pose, sort, render) takes about 3.4 ms.
