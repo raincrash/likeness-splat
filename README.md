@@ -37,8 +37,11 @@
    `rotation = R q`, `scale = k s`). Per step: pose the mesh with a frame's weights, place the Gaussians,
    rasterise from the frame's camera over a random background colour (so the silhouette is learnt too), and
    minimise L1 + D-SSIM, with GaussianAvatars' position and scale regularisers keeping each Gaussian on its
-   triangle. For tracked data the per-frame expression weights are refined jointly, so the avatar learns the
-   face rather than the tracking noise.
+   triangle. Colours are view-dependent (degree 1, in model space): the light is fixed relative to the
+   camera, so this also learns shading that changes as the head turns. For tracked data the per-frame
+   expression weights are refined jointly, so the avatar learns the face rather than the tracking noise, and a
+   per-expression gain and offset on tracked weights is learnt and stored with the avatar, so driving it
+   applies the same mapping.
 3. **View** (`index.html`). likeness tracks a source in Web Workers; on each tracked frame the CPU poses the
    mesh, rebuilds the triangle frames and places the Gaussians (about 4 ms for 46k); a WebGL2 instanced
    renderer projects them with the same EWA maths the trainer used and blends them back to front after a
@@ -135,9 +138,10 @@ await captureFromImages(frames, tracker, { dataset: "subject", principal: [cx, c
 For the synthetic pipeline instead: *Synthetic dataset* → **Capture** in capture.html, then
 `uv run likeness-splat-train ../data/synthetic --out ../runs/synthetic`.
 
-Useful trainer flags: `--iters`, `--per-tri` (Gaussians per triangle), `--parts` (ICT parts to bind to),
-`--refine-expressions on|off|auto`, `--refine-cameras on|off|auto`, `--eval-data` (score on another
-dataset's held-out frames).
+Useful trainer flags: `--iters`, `--per-tri` (Gaussians per triangle; `--per-tri 3 --iters 12000` is the
+best-quality setting, about 5 minutes), `--parts` (ICT parts to bind to), `--view-dependent on|off`,
+`--refine-expressions on|off|auto`, `--expression-correction on|off|auto`, `--refine-cameras on|off|auto`,
+`--eval-data` (score on another dataset's held-out frames).
 
 ## Use it in your own page
 
@@ -163,7 +167,7 @@ renderer.setAnimationLoop(() => { head.update(); renderer.render(scene, camera);
 | `src/binding.ts` | Triangle frames and Gaussian placement (matches `trainer/likeness_splat/binding.py`) |
 | `src/splatRenderer.ts` | WebGL2 splat renderer for three.js (EWA projection, Mip-Splatting compensation, counting sort) |
 | `src/splatAvatar.ts` | `SplatHead`: load an avatar, pose it from weights or a tracker |
-| `src/format.ts`, `trainer/likeness_splat/export.py` | The `.lsplat` file: a JSON header and typed arrays (2.2 MB for 46k Gaussians) |
+| `src/format.ts`, `trainer/likeness_splat/export.py` | The `.lsplat` file: a JSON header and typed arrays (2.6 MB for 46k Gaussians, 7.8 MB for 137k) |
 | `src/capture.ts`, `src/captureVideo.ts`, `src/captureImages.ts`, `src/pnp.ts` | Dataset capture: synthetic, tracked from video or an image sequence, with PnP camera refinement |
 | `src/viewer.ts` | The live viewer |
 | `trainer/likeness_splat/` | `ict.py` (the face model in PyTorch), `data.py`, `train.py` |
@@ -171,10 +175,10 @@ renderer.setAnimationLoop(() => { head.update(); renderer.render(scene, camera);
 
 ## Limitations
 
-- Colours are view-independent (no spherical harmonics) and lighting is baked in, so shading doesn't follow
-  head turns.
-- No densification: one Gaussian per triangle. Hair beyond the scalp, and anything far from the mesh, can't
-  be represented well.
+- View dependence is degree 1 only; lighting is baked in, so the avatar keeps the capture's light.
+- No adaptive densification: a fixed number of Gaussians per triangle. Hair far beyond the scalp, and
+  anything far from the mesh, is only approximated. The mouth interior (teeth, tongue) is seen rarely and
+  stays noisy.
 - Real-video quality depends on likeness's tracking; held-out scores on tracked data are well below the
   ground-truth case above. The capture assumes a 65° horizontal field of view.
 - Training needs an Apple-silicon GPU (metalsplat); the viewer runs in any WebGL2 browser.

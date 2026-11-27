@@ -7,7 +7,11 @@ export interface AvatarHeader {
   identity: number[];
   expressionNames: string[];
   parts: string[];
-  arrays: Record<string, { dtype: "uint32" | "float32" | "uint8"; offset: number; shape: number[] }>;
+  arrays: Record<string, { dtype: "uint32" | "float32" | "uint8" | "int8"; offset: number; shape: number[] }>;
+  /** Dequantisation scale of `sh1`. */
+  sh1Scale?: number;
+  /** Per-expression correction of tracked weights: w' = w * gain + bias. */
+  expressionCorrection?: { gain: number[]; bias: number[] };
   [extra: string]: unknown;
 }
 
@@ -25,6 +29,8 @@ export interface SplatAvatar {
   color: Uint8Array;
   /** Opacity 0..255. */
   opacity: Uint8Array;
+  /** View-dependent colour, 9 per Gaussian (rows for d.x, d.y, d.z; RGB each), or null. */
+  sh1: Float32Array | null;
 }
 
 const MAGIC = "LSPLAT01";
@@ -55,6 +61,7 @@ export function parseAvatar(buf: ArrayBuffer): SplatAvatar {
     scale: view("scale", Float32Array, 3),
     color: view("color", Uint8Array, 3),
     opacity: view("opacity", Uint8Array, 1),
+    sh1: header.arrays.sh1 ? Float32Array.from(view("sh1", Int8Array, 9), (q) => (q / 127) * (header.sh1Scale ?? 1)) : null,
   };
 }
 

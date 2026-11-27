@@ -15,7 +15,11 @@ header = {
   "arrays": { name: { "dtype", "offset", "shape" } }
 }
 arrays: tri uint32 (N), mean float32 (N, 3) local, quat float32 (N, 4) local, unit, w x y z,
-        scale float32 (N, 3) local, linear, color uint8 (N, 3) sRGB, opacity uint8 (N)
+        scale float32 (N, 3) local, linear, color uint8 (N, 3) sRGB, opacity uint8 (N),
+        optional sh1 int8 (N, 3, 3): view-dependent colour, colour += A^T d with A = sh1 * header["sh1Scale"] / 127
+        and d the unit direction from the camera to the Gaussian in model space (rows of A: d.x, d.y, d.z).
+optional header["expressionCorrection"] = {"gain": [...], "bias": [...]}: apply w' = w * gain + bias to tracked
+weights before posing.
 """
 
 from __future__ import annotations
@@ -40,6 +44,7 @@ def write_avatar(
     color: np.ndarray,
     opacity: np.ndarray,
     identity: list[float],
+    sh1: np.ndarray | None = None,
     expression_names: list[str],
     parts: list[str],
     extra: dict | None = None,
@@ -52,10 +57,15 @@ def write_avatar(
         "color": np.ascontiguousarray(np.clip(np.round(color * 255), 0, 255), dtype="u1"),
         "opacity": np.ascontiguousarray(np.clip(np.round(opacity * 255), 0, 255), dtype="u1"),
     }
+    sh1_scale = None
+    if sh1 is not None:
+        sh1_scale = float(np.abs(sh1).max()) or 1.0
+        arrays["sh1"] = np.ascontiguousarray(np.clip(np.round(sh1 / sh1_scale * 127), -127, 127), dtype="i1")
     layout, offset = {}, 0
     for name, a in arrays.items():
         offset += (-offset) % 4
-        layout[name] = {"dtype": {"<u4": "uint32", "<f4": "float32", "|u1": "uint8"}[a.dtype.str], "offset": offset, "shape": list(a.shape)}
+        layout[name] = {"dtype": {"<u4": "uint32", "<f4": "float32", "|u1": "uint8", "|i1": "int8"}[a.dtype.str],
+                        "offset": offset, "shape": list(a.shape)}
         offset += a.nbytes
     header = {
         "version": 1,
@@ -65,6 +75,7 @@ def write_avatar(
         "expressionNames": list(expression_names),
         "parts": list(parts),
         "arrays": layout,
+        **({"sh1Scale": sh1_scale} if sh1_scale is not None else {}),
         **(extra or {}),
     }
     hb = json.dumps(header, separators=(",", ":")).encode()

@@ -51,6 +51,16 @@ class Avatar(torch.nn.Module):
         self.quat = torch.nn.Parameter(quat)
         self.color_raw = torch.nn.Parameter(torch.logit(color.clamp(0.02, 0.98)))
         self.opacity_raw = torch.nn.Parameter(torch.full((n,), math.log(0.8 / 0.2), device=tri.device))
+        # Degree-1 view dependence: colour += A^T d, d = unit direction from the camera to the Gaussian in
+        # model space (A: 3 x RGB). The light is fixed relative to the camera, so this also captures shading
+        # that changes as the head turns.
+        self.sh1 = torch.nn.Parameter(torch.zeros(n, 3, 3, device=tri.device))
+
+    def colors(self, view_dirs: torch.Tensor | None) -> torch.Tensor:
+        c = self.color
+        if view_dirs is None:
+            return c
+        return (c + torch.einsum("nk,nkc->nc", view_dirs, self.sh1)).clamp(0, 1)
 
     @property
     def scale(self) -> torch.Tensor:
@@ -118,6 +128,7 @@ def render(avatar: Avatar, verts: torch.Tensor, btris: torch.Tensor, frame: Fram
     means, quats, scales = place(centre, R, k, avatar.tri, avatar.mean, avatar.quat, avatar.scale)
     # Gaussians go to camera space here (not in metalsplat), so camera corrections get gradients too.
     R_wc, t_wc = camera if camera is not None else (frame.R_wc, frame.t_wc)
+    view_dirs = F.normalize(means - (-R_wc.T @ t_wc), dim=-1) if avatar.view_dependent else None
     means = means @ R_wc.T + t_wc
     quats = quat_mul(matrix_to_quat(R_wc)[None].expand_as(quats), quats)
     dev = means.device
@@ -128,8 +139,8 @@ def render(avatar: Avatar, verts: torch.Tensor, btris: torch.Tensor, frame: Fram
         means, scales, quats, eye, zero, frame.fx, frame.fy, frame.cx, frame.cy, width, height,
         near=0.05, eps2d=0.3,
     )
-    return rasterize_gaussians(means2d, depths, conics, avatar.opacity * comp, avatar.color, radii, valid, width, height,
-                               background=background)
+    return rasterize_gaussians(means2d, depths, conics, avatar.opacity * comp, avatar.colors(view_dirs), radii, valid,
+                               width, height, background=background)
 
 
 def target_image(frame: Frame, background: torch.Tensor) -> torch.Tensor:
@@ -145,6 +156,8 @@ def main() -> None:
     ap.add_argument("--ict", default=str(REPO / "public/likeness/ict"), help="folder with ict.json + ict.bin")
     ap.add_argument("--iters", type=int, default=6000)
     ap.add_argument("--per-tri", type=int, default=1, help="Gaussians per bound triangle")
+    ap.add_argument("--view-dependent", choices=["on", "off"], default="on",
+                    help="degree-1 view-dependent colour (pose-dependent shading)")
     ap.add_argument("--parts", default=",".join(DEFAULT_PARTS))
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--log-every", type=int, default=250)
@@ -154,6 +167,9 @@ def main() -> None:
     ap.add_argument("--refine-expressions", choices=["auto", "on", "off"], default="auto",
                     help="learn per-frame corrections of the tracked expression weights, so the avatar fits the "
                          "images rather than tracking noise (auto: on for tracked datasets)")
+    ap.add_argument("--expression-correction", choices=["auto", "on", "off"], default="auto",
+                    help="learn a per-expression gain and offset on tracked weights, kept in the avatar and applied "
+                         "when driving it (auto: on for tracked datasets)")
     args = ap.parse_args()
 
     device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
@@ -174,6 +190,7 @@ def main() -> None:
     btris = ict.tris[ict.part_triangles(parts).to(device)]
     base = ict.base(data.identity)
     avatar = init_avatar(base, btris, args.per_tri, gen)
+    avatar.view_dependent = args.view_dependent == "on"
     n = avatar.tri.shape[0]
     print(f"{len(train)} train / {len(test)} test frames at {data.width}x{data.height}, "
           f"{btris.shape[0]} triangles, {n} Gaussians; loaded in {time.time() - t0:.1f} s", flush=True)
@@ -186,13 +203,28 @@ def main() -> None:
     dw = torch.nn.Parameter(torch.zeros(len(train), len(ict.expression_names), device=device)) if refine_w else None
     if refine_w:
         print("refining per-frame expression weights", flush=True)
+    # Tracking under- or over-reports some shapes consistently (e.g. jaw opening): a global per-expression
+    # gain and offset, w' = w (1 + g) + b, captures that part of the error. Unlike per-frame refinement it
+    # also applies to new frames, so it ships with the avatar.
+    correct = args.expression_correction == "on" or (args.expression_correction == "auto" and data.source == "tracked")
+    n_e = len(ict.expression_names)
+    corr_g = torch.nn.Parameter(torch.zeros(n_e, device=device)) if correct else None
+    corr_b = torch.nn.Parameter(torch.zeros(n_e, device=device)) if correct else None
+    if correct:
+        print("learning a global expression correction", flush=True)
+
+    def corrected(w: torch.Tensor) -> torch.Tensor:
+        return w * (1 + corr_g) + corr_b if corr_g is not None else w
+
     opt = torch.optim.Adam([
         *([{"params": [cams.w], "lr": 2e-4}, {"params": [cams.t], "lr": 5e-5}] if cams else []),
+        *([{"params": [corr_g, corr_b], "lr": 1e-3}] if correct else []),
         *([{"params": [dw], "lr": 2e-3}] if dw is not None else []),
         {"params": [avatar.mean], "lr": 2e-3, "name": "mean"},
         {"params": [avatar.log_scale], "lr": 5e-3},
         {"params": [avatar.quat], "lr": 1e-3},
         {"params": [avatar.color_raw], "lr": 1e-2},
+        *([{"params": [avatar.sh1], "lr": 2.5e-3}] if avatar.view_dependent else []),
         {"params": [avatar.opacity_raw], "lr": 2e-2},
     ], eps=1e-15)
     mean_lr0 = 2e-3
@@ -208,8 +240,11 @@ def main() -> None:
         frame = train[fi]
         bg = torch.rand(3, generator=gen).to(device)  # random background: the alpha must be right too
         weights = frame.weights
-        if dw is not None and it > 300:
-            weights = (weights + dw[fi]).clamp(-0.2, 1.2)
+        if it > 300:
+            weights = corrected(weights)
+            if dw is not None:
+                weights = weights + dw[fi]
+            weights = weights.clamp(-0.2, 1.2)
         verts = ict.evaluate(base, weights)
         # Camera corrections start after a warm-up, once the avatar roughly fits.
         cam = cams.camera(fi, frame) if cams is not None and it > 300 else None
@@ -222,6 +257,8 @@ def main() -> None:
         loss = loss + 0.01 * F.relu(avatar.mean.norm(dim=-1) - 1.0).mean() + F.relu(avatar.scale - 0.6).mean()
         if dw is not None:
             loss = loss + 1e-3 * dw[fi].square().sum()  # stay near the tracked weights
+        if corr_g is not None:
+            loss = loss + 1e-4 * (corr_g.square().sum() + corr_b.square().sum())
         opt.zero_grad(set_to_none=True)
         loss.backward()
         opt.step()
@@ -238,7 +275,7 @@ def main() -> None:
     previews = []
     with torch.no_grad():
         for i, frame in enumerate(test):
-            verts = ict.evaluate(base, frame.weights)
+            verts = ict.evaluate(base, corrected(frame.weights).clamp(-0.2, 1.2))
             pred = render(avatar, verts, btris, frame, data.width, data.height, black).clamp(0, 1)
             gt = target_image(frame, black)
             scores.append(psnr(pred, gt).item())
@@ -272,12 +309,21 @@ def main() -> None:
             scale=avatar.scale.cpu().numpy(),
             color=avatar.color.cpu().numpy(),
             opacity=avatar.opacity.cpu().numpy(),
+            sh1=avatar.sh1.cpu().numpy() if avatar.view_dependent else None,
             identity=data.identity.cpu().tolist(),
             expression_names=ict.expression_names,
             parts=parts,
-            extra={"trainedOn": Path(args.data).name, "testPsnr": metrics["test_psnr"]},
+            extra={
+                "trainedOn": Path(args.data).name,
+                "testPsnr": metrics["test_psnr"],
+                **({"expressionCorrection": {"gain": (1 + corr_g).cpu().tolist(), "bias": corr_b.cpu().tolist()}}
+                   if corr_g is not None else {}),
+            },
         )
     print(f"wrote {out / 'avatar.lsplat'} ({size / 1e6:.2f} MB)")
+    if corr_g is not None:
+        top = sorted(zip(ict.expression_names, corr_g.tolist(), corr_b.tolist()), key=lambda r: -abs(r[1]) - abs(r[2]))[:6]
+        print("largest expression corrections (gain, offset): " + ", ".join(f"{n} x{1 + g:.2f} {b:+.2f}" for n, g, b in top))
 
 
 if __name__ == "__main__":

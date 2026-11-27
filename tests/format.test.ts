@@ -13,6 +13,9 @@ check("header", a.header.count === 3 && a.header.triangleCount === 7 && a.header
 check("arrays", a.tri[1] === 3 && Math.abs(a.mean[4] - 0.4) < 1e-6 && a.quat[4] === 1 && a.scale[8] === 0.5,
   `tri ${Array.from(a.tri)}, mean[4] ${a.mean[4]}`);
 check("quantised colour and opacity", a.color[0] === 255 && a.color[1] === 128 && a.color[2] === 0 && a.opacity[1] === 128 && a.opacity[2] === 255);
+check("view-dependent colour and expression correction", !!a.sh1 && a.sh1.length === 27 && Math.abs(a.sh1[0] + 0.05) < 1e-3
+  && Math.abs(a.sh1[26] - (26 / 260 - 0.05)) < 1e-3 && a.header.expressionCorrection?.gain[0] === 1.5,
+  `sh1[0] ${a.sh1?.[0]}, sh1[26] ${a.sh1?.[26]}`);
 let threw = false;
 try { parseAvatar(new ArrayBuffer(16)); } catch { threw = true; }
 check("rejects other files", threw);

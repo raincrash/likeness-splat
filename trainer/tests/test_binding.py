@@ -77,5 +77,7 @@ write_avatar(
     out.parent / "tiny.lsplat", triangle_count=7, tri=np.array([0, 3, 6]), mean=np.arange(9).reshape(3, 3) / 10,
     quat=np.tile([1.0, 0, 0, 0], (3, 1)), scale=np.full((3, 3), 0.5), color=np.array([[1.0, 0.5, 0]] * 3),
     opacity=np.array([0.0, 0.5, 1.0]), identity=[0.25], expression_names=["jawOpen"], parts=["face"],
+    sh1=np.arange(27, dtype=np.float32).reshape(3, 3, 3) / 260 - 0.05,
+    extra={"expressionCorrection": {"gain": [1.5], "bias": [-0.1]}},
 )
 raise SystemExit(1 if failures else 0)
