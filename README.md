@@ -43,9 +43,10 @@
    per-expression gain and offset on tracked weights is learnt and stored with the avatar, so driving it
    applies the same mapping.
 3. **View** (`index.html`). likeness tracks a source in Web Workers; on each tracked frame the CPU poses the
-   mesh, rebuilds the triangle frames and places the Gaussians (about 4 ms for 46k); a WebGL2 instanced
-   renderer projects them with the same EWA maths the trainer used and blends them back to front after a
-   16-bit counting sort.
+   mesh and rebuilds the triangle frames (about 1.5 ms, whatever the number of Gaussians) and uploads them;
+   the vertex shader places every Gaussian in its triangle, projects it with the same EWA maths the trainer
+   used, and the quads are blended back to front after a 16-bit counting sort whose depths also come from
+   the triangle frames.
 
 The binding maths exists twice, in `src/binding.ts` and `trainer/likeness_splat/binding.py`; a shared fixture
 checks they place every Gaussian identically (means within 1e-8 m, covariances within 1e-7 relative).
@@ -86,8 +87,8 @@ What the numbers say:
 - The synthetic performer is the same ICT model the tracker fits, without hair or skin texture, so real faces
   will look different, in both directions: richer texture to learn, harder tracking.
 
-Viewer cost at 1890×1292: rendering 0.77 ms per frame including a full re-sort; posing the Gaussians after a
-tracked frame 3–5 ms on the main thread.
+Viewer cost at 1890×1292 with 137k Gaussians: 1.5 ms of CPU per tracked frame (mesh and triangle frames), and
+3.4 ms for a full update (pose, re-sort, render).
 
 ## Quick start
 
@@ -165,7 +166,7 @@ renderer.setAnimationLoop(() => { head.update(); renderer.render(scene, camera);
 | Path | What |
 |---|---|
 | `src/binding.ts` | Triangle frames and Gaussian placement (matches `trainer/likeness_splat/binding.py`) |
-| `src/splatRenderer.ts` | WebGL2 splat renderer for three.js (EWA projection, Mip-Splatting compensation, counting sort) |
+| `src/splatRenderer.ts` | WebGL2 splat renderer for three.js: Gaussians posed in the vertex shader from triangle frames, EWA projection, Mip-Splatting compensation, view-dependent colour, counting sort |
 | `src/splatAvatar.ts` | `SplatHead`: load an avatar, pose it from weights or a tracker |
 | `src/format.ts`, `trainer/likeness_splat/export.py` | The `.lsplat` file: a JSON header and typed arrays (2.6 MB for 46k Gaussians, 7.8 MB for 137k) |
 | `src/capture.ts`, `src/captureVideo.ts`, `src/captureImages.ts`, `src/pnp.ts` | Dataset capture: synthetic, tracked from video or an image sequence, with PnP camera refinement |

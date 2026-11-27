@@ -5,7 +5,7 @@
 //   tracker.on("frame", (f) => avatar.applyTracker(tracker, f));
 import * as THREE from "three";
 import type { IctModel, LikenessFrame } from "likeness";
-import { allocFrames, localCovariances, placeGaussians, triangleFrames, type BoundGaussians, type TriangleFrames } from "./binding.js";
+import { allocFrames, localCovariances, triangleFrames, type TriangleFrames } from "./binding.js";
 import { boundTriangles, parseAvatar, type SplatAvatar } from "./format.js";
 import { SplatMesh } from "./splatRenderer.js";
 
@@ -20,17 +20,16 @@ export class SplatHead {
   readonly object = new THREE.Group();
   readonly mesh: SplatMesh;
   readonly data: SplatAvatar;
-  /** Milliseconds spent posing the Gaussians on the CPU in the last update. */
+  /** Milliseconds of CPU work in the last pose update (mesh, triangle frames, upload prep). */
   lastUpdateMs = 0;
 
   private readonly pivot = new THREE.Group();
   private readonly tris: Uint32Array;
   private readonly frames: TriangleFrames;
-  private readonly gaussians: BoundGaussians;
   private readonly positions: Float32Array;
-  private readonly means: Float32Array;
-  private readonly cov: Float32Array;
   private readonly weights: Float32Array;
+  private readonly gain: Float32Array | null;
+  private readonly bias: Float32Array | null;
   private readonly targetQuat = new THREE.Quaternion();
   private nameMap: { source: readonly string[]; index: Int16Array } | null = null;
 
@@ -43,12 +42,15 @@ export class SplatHead {
     model.setIdentity(h.identity);
     this.tris = boundTriangles(data, model.tris, model.meta.parts);
     this.frames = allocFrames(h.triangleCount);
-    this.gaussians = { count: h.count, tri: data.tri, mean: data.mean, cov: localCovariances(data.quat, data.scale, h.count) };
     this.positions = new Float32Array(model.nV * 3);
-    this.means = new Float32Array(h.count * 3);
-    this.cov = new Float32Array(h.count * 6);
     this.weights = new Float32Array(model.nE);
-    this.mesh = new SplatMesh(h.count, data.color, data.opacity);
+    const corr = h.expressionCorrection;
+    this.gain = corr ? Float32Array.from(corr.gain) : null;
+    this.bias = corr ? Float32Array.from(corr.bias) : null;
+    this.mesh = new SplatMesh(
+      { count: h.count, tri: data.tri, mean: data.mean, cov: localCovariances(data.quat, data.scale, h.count), color: data.color, opacity: data.opacity, sh1: data.sh1 },
+      h.triangleCount,
+    );
 
     // Pivot about the face (like likeness's built-in head), not the neck.
     const box = new THREE.Box3().setFromArray(model.base);
@@ -81,8 +83,7 @@ export class SplatHead {
     const t0 = performance.now();
     this.model.evaluate(weights, this.positions);
     triangleFrames(this.positions, this.tris, this.frames);
-    placeGaussians(this.gaussians, this.frames, this.means, this.cov);
-    this.mesh.setGaussians(this.means, this.cov);
+    this.mesh.setFrames(this.frames);
     this.lastUpdateMs = performance.now() - t0;
   }
 
@@ -92,12 +93,19 @@ export class SplatHead {
     if (len > 1e-6 && Number.isFinite(len)) this.targetQuat.set(x / len, y / len, z / len, w / len);
   }
 
-  /** Applies a tracker's latest weights and a frame's head pose. */
+  /**
+   * Applies a tracker's latest weights and a frame's head pose. Tracked weights go through the avatar's
+   * learnt expression correction (if it has one): the same mapping it was trained with.
+   */
   applyTracker(source: WeightSource, frame: LikenessFrame, headPose = true): void {
     if (!frame.face) return;
     const map = this.mapFor(source.ictNames);
     const w = source.ictWeights;
-    for (let i = 0; i < this.weights.length; i++) this.weights[i] = map[i] >= 0 ? w[map[i]] : 0;
+    const { gain, bias } = this;
+    for (let i = 0; i < this.weights.length; i++) {
+      const v = map[i] >= 0 ? w[map[i]] : 0;
+      this.weights[i] = gain && bias ? Math.min(1.2, Math.max(-0.2, v * gain[i] + bias[i])) : v;
+    }
     this.setWeights(this.weights);
     if (headPose) this.setHeadRotation(...frame.face.head.rotation);
     else this.setHeadRotation(0, 0, 0, 1);
