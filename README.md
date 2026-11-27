@@ -117,6 +117,21 @@ trained on the synthetic dataset, loads by default; **Avatar…** opens another 
 3. **Drive it.** Load `runs/me/avatar.lsplat` with **Avatar…**, or copy it to `public/avatars/` and open
    `/?avatar=./avatars/me.lsplat`.
 
+**From an image sequence** (frames of a research dataset, background already removed): `captureFromImages()`
+in `src/captureImages.ts` tracks square, face-centred RGBA frames, using their alpha as the mask. Pass the
+sequence's true field of view to the tracker; narrow, long-lens crops are common in such datasets, and
+likeness otherwise assumes a 65° webcam.
+
+```ts
+import { LikenessTracker } from "likeness";
+import { captureFromImages } from "./src/captureImages";
+import { FAITHFUL_DRIVE } from "./src/tracking";
+
+const tracker = await LikenessTracker.create({ worker: false, hfov: 12.34, options: { ...FAITHFUL_DRIVE, smoothing: 0.1 } });
+const frames = names.map((name) => ({ name, load: async () => createImageBitmap(await (await fetch(dir + name)).blob()) }));
+await captureFromImages(frames, tracker, { dataset: "subject", principal: [cx, cy] });
+```
+
 For the synthetic pipeline instead: *Synthetic dataset* → **Capture** in capture.html, then
 `uv run likeness-splat-train ../data/synthetic --out ../runs/synthetic`.
 
@@ -149,7 +164,7 @@ renderer.setAnimationLoop(() => { head.update(); renderer.render(scene, camera);
 | `src/splatRenderer.ts` | WebGL2 splat renderer for three.js (EWA projection, Mip-Splatting compensation, counting sort) |
 | `src/splatAvatar.ts` | `SplatHead`: load an avatar, pose it from weights or a tracker |
 | `src/format.ts`, `trainer/likeness_splat/export.py` | The `.lsplat` file: a JSON header and typed arrays (2.2 MB for 46k Gaussians) |
-| `src/capture.ts`, `src/captureVideo.ts`, `src/pnp.ts` | Dataset capture: synthetic, and tracked from video with PnP camera refinement |
+| `src/capture.ts`, `src/captureVideo.ts`, `src/captureImages.ts`, `src/pnp.ts` | Dataset capture: synthetic, tracked from video or an image sequence, with PnP camera refinement |
 | `src/viewer.ts` | The live viewer |
 | `trainer/likeness_splat/` | `ict.py` (the face model in PyTorch), `data.py`, `train.py` |
 | `tests/`, `trainer/tests/` | Cross-language binding and format tests (`npm test`, `uv run python tests/test_binding.py`) |
