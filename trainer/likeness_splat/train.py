@@ -26,6 +26,7 @@ from PIL import Image
 
 from .binding import matrix_to_quat, place, quat_mul, triangle_frames
 from .data import Frame, load_dataset
+from .densify import densify_and_prune
 from .export import write_avatar
 from .ict import load_ict
 
@@ -33,6 +34,10 @@ from .ict import load_ict
 # occlusion/blend meshes are hidden there).
 DEFAULT_PARTS = ["face", "head_neck", "mouth_socket", "gums_tongue", "teeth",
                  "eye_socket_left", "eye_socket_right", "iris_left", "iris_right"]
+
+# The mouth interior: seen rarely (only with the mouth open), so it gets no view dependence, smaller
+# Gaussians, and extra weight in the loss around the mouth.
+MOUTH_INTERIOR = ["mouth_socket", "gums_tongue", "teeth"]
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -56,11 +61,24 @@ class Avatar(torch.nn.Module):
         # that changes as the head turns.
         self.sh1 = torch.nn.Parameter(torch.zeros(n, 3, 3, device=tri.device))
 
+    # Set by main(): bool per bound triangle, True for the mouth interior.
+    interior_tris: torch.Tensor | None = None
+
+    @property
+    def interior(self) -> torch.Tensor:
+        """Per Gaussian: rides on a mouth-interior triangle."""
+        if self.interior_tris is None:
+            return torch.zeros_like(self.tri, dtype=torch.bool)
+        return self.interior_tris[self.tri]
+
+    def effective_sh1(self) -> torch.Tensor:
+        return self.sh1 * (~self.interior).float()[:, None, None]
+
     def colors(self, view_dirs: torch.Tensor | None) -> torch.Tensor:
         c = self.color
         if view_dirs is None:
             return c
-        return (c + torch.einsum("nk,nkc->nc", view_dirs, self.sh1)).clamp(0, 1)
+        return (c + torch.einsum("nk,nkc->nc", view_dirs, self.effective_sh1())).clamp(0, 1)
 
     @property
     def scale(self) -> torch.Tensor:
@@ -123,7 +141,10 @@ _EYE = {}
 
 
 def render(avatar: Avatar, verts: torch.Tensor, btris: torch.Tensor, frame: Frame, width: int, height: int,
-           background: torch.Tensor, camera: tuple[torch.Tensor, torch.Tensor] | None = None) -> torch.Tensor:
+           background: torch.Tensor, camera: tuple[torch.Tensor, torch.Tensor] | None = None,
+           abs_grad: torch.Tensor | None = None, aux: dict | None = None) -> torch.Tensor:
+    """Renders the avatar. `abs_grad` accumulates each Gaussian's absolute screen-space gradient in backward
+    (densification); `aux`, if given, receives the projected radii (0 = not visible)."""
     centre, R, k = triangle_frames(verts, btris)
     means, quats, scales = place(centre, R, k, avatar.tri, avatar.mean, avatar.quat, avatar.scale)
     # Gaussians go to camera space here (not in metalsplat), so camera corrections get gradients too.
@@ -139,8 +160,23 @@ def render(avatar: Avatar, verts: torch.Tensor, btris: torch.Tensor, frame: Fram
         means, scales, quats, eye, zero, frame.fx, frame.fy, frame.cx, frame.cy, width, height,
         near=0.05, eps2d=0.3,
     )
+    if aux is not None:
+        aux["radii"] = radii
     return rasterize_gaussians(means2d, depths, conics, avatar.opacity * comp, avatar.colors(view_dirs), radii, valid,
-                               width, height, background=background)
+                               width, height, background=background, abs_grad_accum=abs_grad)
+
+
+def mouth_box(verts: torch.Tensor, mouth_verts: torch.Tensor, frame: Frame, R_wc: torch.Tensor, t_wc: torch.Tensor,
+              width: int, height: int, pad: float = 0.25) -> tuple[int, int, int, int] | None:
+    """Pixel box (x0, y0, x1, y1) around the projected mouth interior, padded; None if off-screen."""
+    X = verts[mouth_verts] @ R_wc.T + t_wc
+    u = frame.fx * X[:, 0] / X[:, 2] + frame.cx
+    v = frame.fy * X[:, 1] / X[:, 2] + frame.cy
+    x0, x1, y0, y1 = u.min().item(), u.max().item(), v.min().item(), v.max().item()
+    px, py = (x1 - x0) * pad, (y1 - y0) * pad
+    x0, x1 = max(0, int(x0 - px)), min(width, int(x1 + px) + 1)
+    y0, y1 = max(0, int(y0 - py)), min(height, int(y1 + py) + 1)
+    return (x0, y0, x1, y1) if x1 - x0 > 4 and y1 - y0 > 4 else None
 
 
 def target_image(frame: Frame, background: torch.Tensor) -> torch.Tensor:
@@ -158,6 +194,13 @@ def main() -> None:
     ap.add_argument("--per-tri", type=int, default=1, help="Gaussians per bound triangle")
     ap.add_argument("--view-dependent", choices=["on", "off"], default="on",
                     help="degree-1 view-dependent colour (pose-dependent shading)")
+    ap.add_argument("--densify", choices=["on", "off"], default="on",
+                    help="adaptive density control: split/clone where the error is high, prune transparent Gaussians")
+    ap.add_argument("--max-gaussians", type=int, default=200_000, help="densification budget")
+    ap.add_argument("--densify-top", type=float, default=0.1,
+                    help="fraction of visible Gaussians (highest screen-space gradient) split or cloned per round")
+    ap.add_argument("--mouth-weight", type=float, default=0.0,
+                    help="extra L1 weight on the region around the mouth (0 to disable)")
     ap.add_argument("--parts", default=",".join(DEFAULT_PARTS))
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--log-every", type=int, default=250)
@@ -191,6 +234,16 @@ def main() -> None:
     base = ict.base(data.identity)
     avatar = init_avatar(base, btris, args.per_tri, gen)
     avatar.view_dependent = args.view_dependent == "on"
+    # Bound-triangle ranges per part (part_triangles concatenates them in order).
+    interior_tris = torch.zeros(btris.shape[0], dtype=torch.bool, device=device)
+    offset = 0
+    for part in parts:
+        a, b = ict.parts[part]["tris"]
+        if part in MOUTH_INTERIOR:
+            interior_tris[offset:offset + (b - a)] = True
+        offset += b - a
+    avatar.interior_tris = interior_tris
+    mouth_verts = torch.cat([torch.arange(*ict.parts[p]["verts"]) for p in MOUTH_INTERIOR if p in ict.parts]).to(device)
     n = avatar.tri.shape[0]
     print(f"{len(train)} train / {len(test)} test frames at {data.width}x{data.height}, "
           f"{btris.shape[0]} triangles, {n} Gaussians; loaded in {time.time() - t0:.1f} s", flush=True)
@@ -229,6 +282,11 @@ def main() -> None:
     ], eps=1e-15)
     mean_lr0 = 2e-3
 
+    densify_on = args.densify == "on"
+    densify_every, densify_from, densify_until = 500, 500, int(args.iters * 0.6)
+    grad_accum = torch.zeros(n, device=device)
+    vis_count = torch.zeros(n, device=device)
+
     history = []
     t_train = time.time()
     for it in range(1, args.iters + 1):
@@ -248,13 +306,23 @@ def main() -> None:
         verts = ict.evaluate(base, weights)
         # Camera corrections start after a warm-up, once the avatar roughly fits.
         cam = cams.camera(fi, frame) if cams is not None and it > 300 else None
-        pred = render(avatar, verts, btris, frame, data.width, data.height, bg, cam)
+        aux: dict = {}
+        pred = render(avatar, verts, btris, frame, data.width, data.height, bg, cam,
+                      abs_grad=grad_accum if densify_on else None, aux=aux)
         gt = target_image(frame, bg)
         l1 = (pred - gt).abs().mean()
         loss = 0.8 * l1 + 0.2 * (1 - ssim(pred, gt))
+        if args.mouth_weight > 0:
+            R_c, t_c = cam if cam is not None else (frame.R_wc, frame.t_wc)
+            box = mouth_box(verts.detach(), mouth_verts, frame, R_c.detach(), t_c.detach(), data.width, data.height)
+            if box:
+                x0, y0, x1, y1 = box
+                loss = loss + args.mouth_weight * (pred[y0:y1, x0:x1] - gt[y0:y1, x0:x1]).abs().mean()
         # Keep Gaussians on their triangles: penalise drifting more than one triangle size away, or
-        # growing past 0.6 of it (the GaussianAvatars regularisers), so they deform with the mesh.
-        loss = loss + 0.01 * F.relu(avatar.mean.norm(dim=-1) - 1.0).mean() + F.relu(avatar.scale - 0.6).mean()
+        # growing past 0.6 of it (the GaussianAvatars regularisers; 0.3 for the mouth interior), so they
+        # deform with the mesh.
+        max_scale = torch.where(avatar.interior, 0.3, 0.6)[:, None]
+        loss = loss + 0.01 * F.relu(avatar.mean.norm(dim=-1) - 1.0).mean() + F.relu(avatar.scale - max_scale).mean()
         if dw is not None:
             loss = loss + 1e-3 * dw[fi].square().sum()  # stay near the tracked weights
         if corr_g is not None:
@@ -262,6 +330,16 @@ def main() -> None:
         opt.zero_grad(set_to_none=True)
         loss.backward()
         opt.step()
+        if densify_on:
+            vis_count += (aux["radii"] > 0).float()
+            if densify_from <= it <= densify_until and it % densify_every == 0:
+                avg = grad_accum / vis_count.clamp_min(1)
+                st = densify_and_prune(avatar, opt, avg, vis_count >= 0.2 * densify_every, top_fraction=args.densify_top,
+                                       max_gaussians=args.max_gaussians, generator=gen)
+                grad_accum = torch.zeros(avatar.tri.shape[0], device=device)
+                vis_count = torch.zeros(avatar.tri.shape[0], device=device)
+                print(f"densify @ {it}: {st.before} -> {st.after} (split {st.split}, cloned {st.cloned}, pruned {st.pruned})",
+                      flush=True)
         if it % args.log_every == 0 or it == args.iters:
             with torch.no_grad():
                 p = psnr(pred.clamp(0, 1), gt).item()
@@ -271,7 +349,7 @@ def main() -> None:
 
     # Evaluation on held-out frames (unseen expression + pose combinations), on black.
     black = torch.zeros(3, device=device)
-    scores, ssims = [], []
+    scores, ssims, mouth_scores = [], [], []
     previews = []
     with torch.no_grad():
         for i, frame in enumerate(test):
@@ -280,6 +358,10 @@ def main() -> None:
             gt = target_image(frame, black)
             scores.append(psnr(pred, gt).item())
             ssims.append(ssim(pred, gt).item())
+            box = mouth_box(verts, mouth_verts, frame, frame.R_wc, frame.t_wc, data.width, data.height)
+            if box:
+                x0, y0, x1, y1 = box
+                mouth_scores.append(psnr(pred[y0:y1, x0:x1], gt[y0:y1, x0:x1]).item())
             if i < 6:
                 previews.append(torch.cat([gt, pred], dim=1))
     metrics = {
@@ -289,10 +371,13 @@ def main() -> None:
         "test_frames": len(test),
         "test_psnr": float(np.mean(scores)) if scores else None,
         "test_ssim": float(np.mean(ssims)) if ssims else None,
+        "test_mouth_psnr": float(np.mean(mouth_scores)) if mouth_scores else None,
+        "gaussians_final": int(avatar.tri.shape[0]),
         "history": history,
     }
-    print(f"test: PSNR {metrics['test_psnr']:.2f} dB, SSIM {metrics['test_ssim']:.4f} over {len(test)} held-out frames; "
-          f"trained in {metrics['train_seconds']:.0f} s", flush=True)
+    print(f"test: PSNR {metrics['test_psnr']:.2f} dB, SSIM {metrics['test_ssim']:.4f}, mouth PSNR "
+          f"{metrics['test_mouth_psnr'] or float('nan'):.2f} dB over {len(test)} held-out frames; "
+          f"{metrics['gaussians_final']} Gaussians, trained in {metrics['train_seconds']:.0f} s", flush=True)
     (out / "metrics.json").write_text(json.dumps(metrics, indent=2))
     if previews:
         grid = torch.cat(previews, dim=0).cpu().numpy()
@@ -309,7 +394,7 @@ def main() -> None:
             scale=avatar.scale.cpu().numpy(),
             color=avatar.color.cpu().numpy(),
             opacity=avatar.opacity.cpu().numpy(),
-            sh1=avatar.sh1.cpu().numpy() if avatar.view_dependent else None,
+            sh1=avatar.effective_sh1().cpu().numpy() if avatar.view_dependent else None,
             identity=data.identity.cpu().tolist(),
             expression_names=ict.expression_names,
             parts=parts,
