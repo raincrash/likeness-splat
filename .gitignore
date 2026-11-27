@@ -9,3 +9,5 @@ __pycache__
 *.pyc
 .DS_Store
 .claude
+# Your own trained avatar, loaded by default by the viewer (may be derived from licensed data)
+public/avatars/default.lsplat

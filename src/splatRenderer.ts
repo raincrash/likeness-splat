@@ -14,11 +14,14 @@ const vertexShader = /* glsl */ `
 precision highp float;
 precision highp int;
 
-uniform highp sampler2D uStatic;  // 3 texels per Gaussian: (tri, mean.xyz), (cxx cxy cxz cyy), (cyz czz opacity -)
+uniform highp sampler2D uStatic;  // 3 texels per Gaussian: (tri, mean.xyz), (cxx cxy cxz cyy), (cyz czz opacity filter)
 uniform highp sampler2D uColor;   // 1 texel per Gaussian: sRGB colour
 uniform highp sampler2D uSH;      // 3 texels per Gaussian: rows of the view-dependent term (for d.x, d.y, d.z)
 uniform highp sampler2D uFrames;  // 4 texels per triangle: (centre, k), (e0), (e1), (n)
+uniform highp sampler2D uDyn;     // 4 texels per Gaussian: expression-dependent colour directions (RGB)
 uniform bool uHasSH;
+uniform bool uHasDyn;
+uniform vec4 uDynZ;               // expression coefficients for uDyn, from the current weights
 uniform vec3 uCamPos;             // camera position in model space
 uniform vec2 uViewport;
 uniform vec2 uFocal;
@@ -48,6 +51,13 @@ void main() {
                 s1.y, s1.w, s2.x,
                 s1.z, s2.x, s2.y);
   mat3 Sigma = (k * k) * (R * C * transpose(R));
+  float opacity3d = s2.z;
+  if (s2.w > 0.0) {
+    // Mip-Splatting 3D filter: no detail finer than the training cameras resolved.
+    float det0 = determinant(Sigma);
+    Sigma += mat3(s2.w * s2.w);
+    opacity3d *= sqrt(max(det0, 0.0) / max(determinant(Sigma), 1e-30));
+  }
 
   vec4 cam = modelViewMatrix * vec4(mean, 1.0);
   if (cam.z > -0.01) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; }
@@ -63,7 +73,7 @@ void main() {
   a += 0.3; c += 0.3;
   float det = a * c - b * b;
   if (det <= 0.0) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; }
-  float opacity = s2.z * sqrt(max(det0, 0.0) / det);
+  float opacity = opacity3d * sqrt(max(det0, 0.0) / det);
 
   float mid = 0.5 * (a + c);
   float rad = length(vec2(0.5 * (a - c), b));
@@ -78,8 +88,14 @@ void main() {
     rgb += d.x * texelFetch(uSH, texel(idx * 3), 0).rgb
          + d.y * texelFetch(uSH, texel(idx * 3 + 1), 0).rgb
          + d.z * texelFetch(uSH, texel(idx * 3 + 2), 0).rgb;
-    rgb = clamp(rgb, 0.0, 1.0);
   }
+  if (uHasDyn) {
+    rgb += uDynZ.x * texelFetch(uDyn, texel(idx * 4), 0).rgb
+         + uDynZ.y * texelFetch(uDyn, texel(idx * 4 + 1), 0).rgb
+         + uDynZ.z * texelFetch(uDyn, texel(idx * 4 + 2), 0).rgb
+         + uDynZ.w * texelFetch(uDyn, texel(idx * 4 + 3), 0).rgb;
+  }
+  rgb = clamp(rgb, 0.0, 1.0);
 
   vec4 clip = projectionMatrix * cam;
   gl_Position = clip + vec4(offset / uViewport * 2.0 * clip.w, 0.0, 0.0);
@@ -113,6 +129,10 @@ export interface SplatData {
   opacity: Uint8Array;
   /** View-dependent colour, 9 per Gaussian, or null. */
   sh1: Float32Array | null;
+  /** Mip-Splatting 3D smoothing radius per Gaussian (metres), or null. */
+  filter3d?: Float32Array | null;
+  /** Expression-dependent colour directions, 4 x RGB per Gaussian, or null. */
+  dyn?: Float32Array | null;
 }
 
 function floatTexture(texels: number): { tex: THREE.DataTexture; data: Float32Array } {
@@ -156,12 +176,21 @@ export class SplatMesh extends THREE.Mesh<THREE.InstancedBufferGeometry, THREE.S
     const st = floatTexture(n * 3);
     const col = floatTexture(n);
     const sh = floatTexture(g.sh1 ? n * 3 : 1);
+    const dyn = floatTexture(g.dyn ? n * 4 : 1);
+    if (g.dyn) {
+      const rank = g.dyn.length / (n * 3);
+      if (rank !== 4) throw new Error(`expression-dependent colour of rank ${rank} is not supported (expected 4)`);
+      for (let i = 0; i < n * 4; i++) {
+        dyn.data[i * 4] = g.dyn[i * 3]; dyn.data[i * 4 + 1] = g.dyn[i * 3 + 1]; dyn.data[i * 4 + 2] = g.dyn[i * 3 + 2];
+      }
+    }
     for (let i = 0; i < n; i++) {
       const o = i * 12, m = i * 3, c = i * 6;
       st.data[o] = g.tri[i];
       st.data[o + 1] = g.mean[m]; st.data[o + 2] = g.mean[m + 1]; st.data[o + 3] = g.mean[m + 2];
       st.data[o + 4] = g.cov[c]; st.data[o + 5] = g.cov[c + 1]; st.data[o + 6] = g.cov[c + 2]; st.data[o + 7] = g.cov[c + 3];
       st.data[o + 8] = g.cov[c + 4]; st.data[o + 9] = g.cov[c + 5]; st.data[o + 10] = g.opacity[i] / 255;
+      st.data[o + 11] = g.filter3d ? g.filter3d[i] : 0;
       col.data[i * 4] = g.color[m] / 255; col.data[i * 4 + 1] = g.color[m + 1] / 255; col.data[i * 4 + 2] = g.color[m + 2] / 255;
       if (g.sh1) for (let k = 0; k < 3; k++) for (let ch = 0; ch < 3; ch++) sh.data[(i * 3 + k) * 4 + ch] = g.sh1[i * 9 + k * 3 + ch];
     }
@@ -176,7 +205,10 @@ export class SplatMesh extends THREE.Mesh<THREE.InstancedBufferGeometry, THREE.S
         uColor: { value: col.tex },
         uSH: { value: sh.tex },
         uFrames: { value: fr.tex },
+        uDyn: { value: dyn.tex },
         uHasSH: { value: !!g.sh1 },
+        uHasDyn: { value: !!g.dyn },
+        uDynZ: { value: new THREE.Vector4() },
         uCamPos: { value: new THREE.Vector3() },
         uViewport: { value: new THREE.Vector2(1, 1) },
         uFocal: { value: new THREE.Vector2(1, 1) },
@@ -204,6 +236,11 @@ export class SplatMesh extends THREE.Mesh<THREE.InstancedBufferGeometry, THREE.S
     this.depths = new Float32Array(n);
     this.triDepth = new Float32Array(triangleCount * 4);
     this.onBeforeRender = (renderer, _scene, camera) => this.beforeRender(renderer, camera as THREE.PerspectiveCamera);
+  }
+
+  /** Expression coefficients of the expression-dependent colour (z = map · weights). */
+  setDynamicZ(z: ArrayLike<number>): void {
+    (this.material.uniforms.uDynZ.value as THREE.Vector4).set(z[0] ?? 0, z[1] ?? 0, z[2] ?? 0, z[3] ?? 0);
   }
 
   /** Uploads the triangle frames of the current mesh pose (triangleFrames output). */
@@ -279,6 +316,6 @@ export class SplatMesh extends THREE.Mesh<THREE.InstancedBufferGeometry, THREE.S
   dispose(): void {
     this.geometry.dispose();
     this.material.dispose();
-    for (const name of ["uStatic", "uColor", "uSH", "uFrames"]) (this.material.uniforms[name].value as THREE.Texture).dispose();
+    for (const name of ["uStatic", "uColor", "uSH", "uFrames", "uDyn"]) (this.material.uniforms[name].value as THREE.Texture).dispose();
   }
 }

@@ -6,6 +6,7 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { IctModel, LikenessAvatar, LikenessTracker, assetUrl, type LikenessFrame } from "likeness";
 import { SplatHead } from "./splatAvatar.js";
 import { FAITHFUL_DRIVE } from "./tracking.js";
+import { observedLandmarks, refineFrame } from "./expressionFit.js";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const msg = (text: string) => ($("msg").textContent = text);
@@ -41,6 +42,20 @@ function resize() {
 new ResizeObserver(resize).observe(stage);
 resize();
 
+/** Frames the head through its training lens: same field of view and distance, looking at the face. */
+function frameCamera(h: SplatHead) {
+  const { fovY, distance } = h.preferredCamera;
+  camera.fov = fovY;
+  camera.near = distance * 0.05;
+  camera.far = distance * 20;
+  camera.position.set(0, 0, distance);
+  controls.target.set(0, -0.01, 0);
+  controls.minDistance = distance * 0.35;
+  controls.maxDistance = distance * 3;
+  camera.updateProjectionMatrix();
+  controls.update();
+}
+
 const mirrorBox = $<HTMLInputElement>("mirror");
 const applyMirror = () => {
   mirror.scale.x = mirrorBox.checked ? -1 : 1;
@@ -65,13 +80,24 @@ async function loadAvatar(src: string | ArrayBuffer, label: string) {
     }
     head = next;
     mirror.add(head.object);
+    frameCamera(head);
     msg("");
   } catch (err) {
     msg(`Could not load ${label}: ${(err as Error).message}`);
     throw err;
   }
 }
-await loadAvatar(params.get("avatar") ?? "./avatars/synthetic.lsplat", "the avatar").catch(() => undefined);
+// Default: your own trained avatar at public/avatars/default.lsplat (git-ignored, see docs/training.md), else
+// the bundled synthetic sample.
+const DEFAULT_AVATARS = ["./avatars/default.lsplat", "./avatars/synthetic.lsplat"];
+if (params.get("avatar")) {
+  await loadAvatar(params.get("avatar")!, "the avatar").catch(() => undefined);
+} else {
+  for (const url of DEFAULT_AVATARS) {
+    const found = await fetch(url, { method: "HEAD" }).then((r) => r.ok && !(r.headers.get("content-type") ?? "").includes("html"), () => false);
+    if (found && (await loadAvatar(url, "the avatar").then(() => true, () => false))) break;
+  }
+}
 
 $<HTMLInputElement>("avatarFile").onchange = async (e) => {
   const file = (e.target as HTMLInputElement).files?.[0];
@@ -83,10 +109,22 @@ $<HTMLInputElement>("avatarFile").onchange = async (e) => {
 const tracker = await LikenessTracker.create({ hands: false, options: FAITHFUL_DRIVE });
 const pose = $<HTMLInputElement>("pose");
 let tracked = 0;
+let fitMs = 0;
 tracker.on("frame", (f: LikenessFrame) => {
   if (!f.face || !head) return;
   tracked++;
-  head.applyTracker(tracker, f, pose.checked);
+  // Refit the mouth and jaw to MediaPipe's 2D landmarks, exactly as at capture (expressionFit.ts), so the
+  // avatar is driven with the same kind of weights it was trained on.
+  const norm = tracker.lastFaceLandmarks;
+  const W = tracker.video.videoWidth, H = tracker.video.videoHeight;
+  if (norm && W && H) {
+    const t0 = performance.now();
+    const { weights } = refineFrame(f.face.head, tracker, observedLandmarks(tracker.landmarks, norm, W, H), W, H);
+    fitMs = performance.now() - t0;
+    head.applyTracker({ ictWeights: weights, ictNames: tracker.ictNames }, f, pose.checked);
+  } else {
+    head.applyTracker(tracker, f, pose.checked);
+  }
 });
 tracker.on("error", (e: Error) => console.error(e));
 
@@ -191,7 +229,7 @@ renderer.setAnimationLoop(() => {
   if (now - lastStats > 1000) {
     const dt = (now - lastStats) / 1000;
     stats.textContent = head
-      ? `${(head.count / 1000).toFixed(0)}k Gaussians · ${Math.round(frames / dt)} fps · tracked ${Math.round((tracked - lastTracked) / dt)} fps · pose ${head.lastUpdateMs.toFixed(1)} ms`
+      ? `${(head.count / 1000).toFixed(0)}k Gaussians · ${Math.round(frames / dt)} fps · tracked ${Math.round((tracked - lastTracked) / dt)} fps · fit ${fitMs.toFixed(1)} ms · pose ${head.lastUpdateMs.toFixed(1)} ms`
       : "";
     frames = 0;
     lastTracked = tracked;

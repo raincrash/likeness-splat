@@ -48,7 +48,7 @@ export class SplatHead {
     this.gain = corr ? Float32Array.from(corr.gain) : null;
     this.bias = corr ? Float32Array.from(corr.bias) : null;
     this.mesh = new SplatMesh(
-      { count: h.count, tri: data.tri, mean: data.mean, cov: localCovariances(data.quat, data.scale, h.count), color: data.color, opacity: data.opacity, sh1: data.sh1 },
+      { count: h.count, tri: data.tri, mean: data.mean, cov: localCovariances(data.quat, data.scale, h.count), color: data.color, opacity: data.opacity, sh1: data.sh1, filter3d: data.filter3d, dyn: data.dyn },
       h.triangleCount,
     );
 
@@ -78,12 +78,25 @@ export class SplatHead {
     return this.data.header.count;
   }
 
+  /**
+   * How the avatar was captured: vertical field of view (degrees) and camera distance (metres). Viewing it
+   * through the same lens keeps its proportions; avatars from older trainers fall back to a webcam-like view.
+   */
+  get preferredCamera(): { fovY: number; distance: number } {
+    return this.data.header.camera ?? { fovY: 28, distance: 0.72 };
+  }
+
   /** Poses the Gaussians for ICT expression weights (model.expressionNames order). */
   setWeights(weights: ArrayLike<number>): void {
     const t0 = performance.now();
     this.model.evaluate(weights, this.positions);
     triangleFrames(this.positions, this.tris, this.frames);
     this.mesh.setFrames(this.frames);
+    const map = this.data.header.dynamicColor?.map;
+    if (map) {
+      const z = map.map((row) => row.reduce((acc, m, e) => acc + m * (weights[e] ?? 0), 0));
+      this.mesh.setDynamicZ(z);
+    }
     this.lastUpdateMs = performance.now() - t0;
   }
 
