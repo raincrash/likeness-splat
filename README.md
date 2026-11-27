@@ -14,9 +14,10 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/splat-expression.jpg" width="100%" alt="A Gaussian-splat head rendered in the browser with an open-mouth smile and raised brows" />
+  <img src="docs/images/splat-expression.jpg" width="100%" alt="A photoreal Gaussian-splat avatar of INSTA subject person_0004, talking, at a three-quarter angle" />
 </p>
-<p align="center"><sub>The sample avatar in the browser viewer, posed with an expression it never saw in training.</sub></p>
+<p align="center"><sub>Avatar of <a href="https://github.com/Zielon/INSTA">INSTA</a> subject <code>person_0004</code> in the browser viewer, posed with an expression and head angle set by hand.
+299k Gaussians, trained in 44 minutes on a MacBook.</sub></p>
 
 likeness-splat builds 3D Gaussian Splatting avatars that move. Every Gaussian is bound to a triangle of the
 [ICT-FaceKit](https://github.com/ICT-VGL/ICT-FaceKit) face mesh, following the GaussianAvatars approach on a
@@ -24,57 +25,42 @@ permissively licensed model instead of FLAME. likeness tracks expressions and he
 video or any stream; the mesh deforms, and the splats follow.
 
 > [!IMPORTANT]
-> **End to end on a laptop.** Capture from a video or webcam in the browser, train on the Mac's GPU in
-> 2–6 minutes, and drive the result live at display rate: 172k Gaussians posed and rendered in under 6 ms
-> per frame, with no server and no CUDA.
+> **End to end on a laptop.** Capture from a video, image sequence or webcam in the browser, train on the
+> Mac's GPU, and drive the result live at display rate: 299k Gaussians posed and rendered in about 5 ms per
+> frame, with no server and no CUDA.
 
 ## Highlights
 
 - **Animatable 3DGS.** Gaussians live in their triangle's local frame, so any expression likeness tracks
-  re-poses them; view-dependent colour captures shading that changes as the head turns.
-- **Capture from anything.** Webcam, video files or image sequences, with likeness tracking, segmentation
-  masks and perspective (PnP) camera refinement. A synthetic mode renders exact ground truth for testing.
-- **Fast training on Apple silicon.** PyTorch on the GPU through the
-  [metalsplat](https://github.com/tchauffi/metalsplat) rasteriser, about 15 ms per step at 512×512.
+  re-poses them.
+- **Photoreal appearance.** A perceptual (LPIPS) loss for skin texture, view-dependent colour for shading as
+  the head turns, and expression-dependent colour for wrinkles, fold shadows and the mouth interior.
 - **Adaptive densification that keeps the binding.** Gaussians split and clone where the error is high, and
   every child stays attached to its parent's triangle.
-- **Robust to tracking noise.** Per-frame expression refinement and a learnt expression correction that ships
-  with the avatar.
-- **Real-time web viewer.** Gaussians posed in the vertex shader from per-triangle frames: about 2 ms of CPU
-  per tracked frame, whatever the avatar's size. EWA projection identical to the trainer's.
+- **Capture from anything.** Webcam, video files or image sequences, with likeness tracking, segmentation
+  masks and perspective (PnP) camera refinement. A synthetic mode renders exact ground truth for testing.
+- **Training on Apple silicon.** PyTorch on the GPU through the
+  [metalsplat](https://github.com/tchauffi/metalsplat) rasteriser: 2 minutes for a quick avatar, 45 for the
+  best one.
+- **Real-time web viewer.** Gaussians posed in the vertex shader from per-triangle frames (about 2 ms of CPU
+  per tracked frame, whatever the avatar's size), viewed through the lens they were captured with.
 - **Verified maths.** The TypeScript viewer and the Python trainer place every Gaussian identically, checked
   by a shared test fixture.
 
 ## Results
 
-| Avatar | Gaussians | Training | Held-out PSNR | SSIM |
-|---|---|---|---|---|
-| Synthetic, ground-truth cameras and weights | 89k | 2 min | **34.3 dB** | **0.985** |
-| Real: INSTA `person_0004`, tracked by likeness | 172k | 6 min | **27.0 dB** | **0.926** |
-
-Apple M5 Pro; held-out frames are unseen expression and pose combinations.
-
-<p align="center">
-  <img src="docs/images/held-out.jpg" width="100%" alt="Held-out synthetic frames: ground truth next to the avatar" />
-</p>
-<p align="center"><sub>Held-out synthetic frames: ground truth (left of each pair) and the avatar.</sub></p>
-
-### Real data: INSTA
-
 Subject `person_0004` of the [INSTA](https://github.com/Zielon/INSTA) dataset (Zielonka et al., CVPR 2023):
 1500 masked 512×512 frames of a consenting study participant talking and turning their head, filmed with a
 long lens (12.3° field of view). No FLAME tracking from the dataset is used: likeness tracks every frame itself
 (1465 of 1500 tracked), with PnP-refined cameras. 1319 frames train the avatar; every tenth frame (146) is held
-out.
+out, so scores are on unseen combinations of expression and head pose. Apple M5 Pro.
 
-| Setting | Gaussians | Training | Held-out PSNR | SSIM |
-|---|---|---|---|---|
-| Fixed: 1 Gaussian per triangle, 6000 steps | 46k | 108 s | 26.1 dB | 0.914 |
-| Fixed: 3 per triangle, 12000 steps | 137k | 362 s | 26.6 dB | 0.919 |
-| Densified, 6000 steps (default) | 89k | 128 s | 26.8 dB | 0.923 |
-| Densified, 12000 steps | 172k | 351 s | **27.0 dB** | **0.926** |
-
-Adaptive densification beats three times as many fixed Gaussians in a third of the time.
+| Setting | Gaussians | Training | PSNR ↑ | SSIM ↑ | LPIPS ↓ |
+|---|---|---|---|---|---|
+| Fixed: 1 Gaussian per triangle, pixel losses | 46k | 2 min | 26.1 dB | 0.914 | |
+| Densified, pixel losses | 89k | 2 min | 26.8 dB | 0.923 | 0.129 |
+| Densified, + perceptual loss and expression-dependent colour | 89k | 7 min | 26.6 dB | 0.917 | 0.096 |
+| **Best:** 30,000 steps, 300k budget, all of the above | 299k | 44 min | **27.2 dB** | **0.922** | **0.083** |
 
 <p align="center">
   <img src="docs/images/insta-held-out.jpg" width="100%" alt="Avatar renders of four held-out INSTA frames" />
@@ -82,19 +68,18 @@ Adaptive densification beats three times as many fixed Gaussians in a third of t
 <p align="center"><sub>Avatar renders of held-out frames (unseen expression and pose combinations), posed with likeness's tracked weights.</sub></p>
 
 <p align="center">
-  <img src="docs/images/insta-expressions.jpg" width="100%" alt="The INSTA avatar in the live viewer with a smile and with raised brows" />
+  <img src="docs/images/insta-expressions.jpg" width="100%" alt="The INSTA avatar in the live viewer, smiling and with raised brows, from both sides" />
 </p>
 <p align="center"><sub>The same avatar in the browser viewer, posed with expressions and head angles set by hand.</sub></p>
 
-Hair, skin tone, head pose and mouth shapes reproduce well, and the avatar re-poses to new expressions in the
-live viewer. Fine skin texture comes out softer than in the footage, and the mouth interior (teeth, tongue),
-rarely visible in the sequence, breaks up under wide-open expressions. The gap to the synthetic result is mostly
-tracking: held-out frames are posed with likeness's tracked weights, not ground truth.
+The perceptual loss is what makes skin read as skin: pores, freckles and eyebrow hairs instead of a smooth,
+waxy surface (LPIPS 0.129 → 0.096, for a small PSNR cost). The mouth interior, rarely visible in the sequence,
+is the weakest part, and the gap to a synthetic upper bound (34.3 dB with exact cameras and weights) is mostly
+tracking. Ablations and the synthetic benchmarks: [Results](docs/results.md).
 
 Renders of INSTA subject `person_0004` are shown for non-commercial research. The dataset's frames and the
 trained avatar are not redistributed; get the data from [INSTA](https://github.com/Zielon/INSTA) under its
-licence and reproduce the avatar with [Training](docs/training.md#from-an-image-sequence). More ablations,
-including tracked versus ground-truth data: [Results](docs/results.md).
+licence and reproduce the avatar with [Training](docs/training.md#from-an-image-sequence).
 
 ## Quick start
 
@@ -108,8 +93,9 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:5173 and press **Demo performer** (no camera needed: likeness's built-in head is
-animated and tracked like a webcam), **Webcam** or **Video file**. The sample avatar loads by default.
+Open http://localhost:5173 and press **Webcam**, **Video file** or **Demo performer** (no camera needed:
+likeness's built-in head is animated and tracked like a webcam). The viewer loads your own avatar from
+`public/avatars/default.lsplat` if you've trained one (see below), and otherwise the bundled synthetic sample.
 
 ## Train your own avatar
 
@@ -118,10 +104,12 @@ animated and tracked like a webcam), **Webcam** or **Video file**. The sample av
 2. **Train.**
    ```bash
    cd trainer
-   uv run likeness-splat-train ../data/me --out ../runs/me                 # ~2 min
-   uv run likeness-splat-train ../data/me --out ../runs/me --iters 12000   # best quality, ~6 min
+   uv run likeness-splat-train ../data/me --out ../runs/me                       # quick, ~7 min
+   uv run likeness-splat-train ../data/me --out ../runs/me --iters 30000 \
+     --max-gaussians 300000                                                       # best, ~45 min
    ```
-3. **Drive it.** In the viewer, **Avatar…** → `runs/me/avatar.lsplat`.
+3. **Drive it.** In the viewer, **Avatar…** → `runs/me/avatar.lsplat`, or copy it to
+   `public/avatars/default.lsplat` to load it by default.
 
 Image sequences, synthetic datasets, trainer options and the dataset format: [Training](docs/training.md).
 

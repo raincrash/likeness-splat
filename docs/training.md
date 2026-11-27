@@ -2,7 +2,9 @@
 
 Training needs an Apple-silicon Mac (the rasteriser runs on the GPU through Metal) and
 [uv](https://docs.astral.sh/uv/). The first run installs the trainer's Python environment, including
-PyTorch and [metalsplat](https://github.com/tchauffi/metalsplat) pinned to a reviewed commit.
+PyTorch and [metalsplat](https://github.com/tchauffi/metalsplat) pinned to a reviewed commit. The perceptual
+loss uses [LPIPS](https://github.com/richzhang/PerceptualSimilarity), whose VGG-16 backbone (about 530 MB) is
+downloaded into the torch cache on first use; `--lpips-weight 0` avoids it.
 
 ## 1. Capture a dataset
 
@@ -59,14 +61,14 @@ cd trainer
 uv run likeness-splat-train ../data/me --out ../runs/me
 ```
 
-About 2 minutes for 6000 steps (about 90k Gaussians after densification). For the best quality use
-`--iters 12000` (about 170k Gaussians, 6 minutes). The trainer prints held-out PSNR and SSIM (every tenth frame is held out) and writes:
+About 7 minutes for 6000 steps (about 90k Gaussians after densification; 2 minutes with `--lpips-weight 0`).
+For the best quality use `--iters 30000 --max-gaussians 300000` (about 300k Gaussians, 45 minutes). The trainer prints held-out PSNR and SSIM (every tenth frame is held out) and writes:
 
 | File | |
 |---|---|
 | `avatar.lsplat` | The avatar, for the viewer |
 | `test-previews.png` | Held-out frames: ground truth next to the render |
-| `metrics.json` | Scores (including PSNR around the mouth), Gaussian count, timings and the loss history |
+| `metrics.json` | Scores (PSNR, SSIM, LPIPS-VGG, PSNR around the mouth and at 2× zoom), Gaussian count, timings and the loss history |
 
 ### Options
 
@@ -82,14 +84,20 @@ About 2 minutes for 6000 steps (about 90k Gaussians after densification). For th
 | `--densify` | on | Adaptive density control (split, clone, prune), keeping each Gaussian bound to its triangle |
 | `--densify-top` | 0.1 | Fraction of visible Gaussians split or cloned per round |
 | `--max-gaussians` | 200000 | Densification budget |
-| `--mouth-weight` | 1.0 | Extra L1 weight around the mouth |
+| `--lpips-weight` | 0.1 | LPIPS-VGG perceptual loss on the head's box, ramped in after 30% of training (0 disables it) |
+| `--lpips-res` | 512 | Longest side of the crop the perceptual loss sees; 256 is about 2× faster but loses most of the perceptual gain |
+| `--dynamic-color` | on | Expression-dependent colour (wrinkles, fold shadows, mouth interior) |
+| `--mip-filter` | off | Mip-Splatting 3D smoothing filter; helps captures from close, wide cameras more than long-lens ones |
+| `--mouth-weight` | 0 | Extra L1 weight around the mouth |
 | `--eval-data` | | Score on another dataset's held-out frames |
 | `--ict` | `public/likeness/ict` | The ICT model files (copied from likeness by `npm run assets`) |
 
 ## 3. Drive it
 
-Open the viewer, press **Avatar…** and pick `runs/me/avatar.lsplat`. Or copy it to `public/avatars/` and open
-`/?avatar=./avatars/me.lsplat`. Then choose **Webcam**, **Video file** or **Demo performer**.
+Open the viewer, press **Avatar…** and pick `runs/me/avatar.lsplat`. To make it the default, copy it to
+`public/avatars/default.lsplat` (git-ignored, so an avatar trained on licensed data stays on your machine); the
+viewer loads it instead of the synthetic sample. Or open `/?avatar=<url>`. Then choose **Webcam**, **Video
+file** or **Demo performer**.
 
 ## Dataset format
 

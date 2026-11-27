@@ -8,15 +8,17 @@ over black.
 
 | Avatar | Gaussians | Training | Held-out PSNR | SSIM |
 |---|---|---|---|---|
-| Synthetic, ground-truth cameras and weights | 89k | 6000 steps, 125 s | **34.3 dB** | **0.985** |
-| Real: INSTA `person_0004`, tracked by likeness | 172k | 12000 steps, 6 min | **27.0 dB** | **0.926** |
-| Real: same, default 6000 steps | 89k | 128 s | 26.8 dB | 0.923 |
+| Real: INSTA `person_0004`, tracked by likeness (best) | 299k | 30000 steps, 44 min | **27.16 dB** | **0.922** |
+| Real: same, default 6000 steps | 89k | 7 min | 26.6 dB | 0.917 |
+| Synthetic, ground-truth cameras and weights | 89k | 6000 steps, 125 s | 34.3 dB | 0.985 |
 
-| Viewer, 1890×1292 | 137k Gaussians | 172k Gaussians |
-|---|---|---|
-| CPU per tracked frame (mesh and triangle frames) | 1.5 ms | 2.2 ms |
-| Full update: pose, re-sort, render | 3.4 ms | 5.7 ms |
-| Avatar file | 7.8 MB | 9.8 MB (5.1 MB for 89k) |
+The best INSTA avatar scores LPIPS-VGG 0.083 and 26.4 dB at 2× zoom.
+
+| Viewer, 1890×1292 | 137k Gaussians | 172k Gaussians | 299k Gaussians |
+|---|---|---|---|
+| CPU per tracked frame (mesh and triangle frames) | 1.5 ms | 2.2 ms | 2.4 ms |
+| Full update: pose, re-sort, render | 3.4 ms | 5.7 ms | 5.3 ms |
+| Avatar file | 7.8 MB | 9.8 MB | 20.7 MB |
 
 ## Synthetic data
 
@@ -80,6 +82,24 @@ a consenting study participant, tracked by likeness with the sequence's intrinsi
 | … + both | 89k | 26.51 dB | 0.921 | 29.18 dB | 141 s |
 | Densified, 12000 steps (best) | 172k | **27.04 dB** | **0.926** | **29.26 dB** | 351 s |
 
+Realism ablation (6000 steps, densification on; LPIPS-VGG on the full held-out frame):
+
+| Setting | PSNR | SSIM | LPIPS ↓ | Mouth PSNR | Training |
+|---|---|---|---|---|---|
+| Pixel losses only | 26.76 dB | 0.923 | 0.129 | 29.10 dB | 149 s |
+| + LPIPS-VGG loss (weight 0.1) | 26.55 dB | 0.917 | **0.094** | 28.89 dB | 405 s |
+| + expression-dependent colour | 26.81 dB | 0.923 | 0.130 | **29.38 dB** | 142 s |
+| + both (default) | 26.60 dB | 0.917 | 0.096 | 29.10 dB | 436 s |
+| + both, LPIPS on a 256 px crop | 26.63 dB | 0.917 | 0.120 | 29.20 dB | 239 s |
+| + both, mouth refit to 2D landmarks at capture | 26.52 dB | 0.916 | 0.123 | 29.05 dB | 237 s (256 px LPIPS) |
+| + Mip-Splatting 3D filter (pixel losses) | 26.61 dB | 0.922 | | 29.00 dB | 137 s |
+| Best: 30000 steps, 300k budget, both | **27.16 dB** | 0.922 | **0.083** | 29.28 dB | 44 min |
+
+The perceptual loss trades a little PSNR for markedly more realistic texture (pores, freckles and eyebrow
+hairs instead of a smooth surface); downscaling its input to save time gives most of that back. The mouth refit
+tightened the landmark fit but not the avatar, and the 3D filter made no difference on this long-lens footage,
+so both are off by default.
+
 Densification is the largest single gain: with 89k adaptively placed Gaussians it beats 137k fixed ones in a
 third of the time. An extra loss weight around the mouth barely helps the mouth and costs overall quality, so
 it's off by default (`--mouth-weight`). Removing view-dependent colour from the mouth interior doesn't show in
@@ -102,7 +122,7 @@ Renders are shown for non-commercial research; INSTA's frames and the trained av
 # synthetic: capture.html -> Synthetic dataset -> Capture, then
 cd trainer && uv run likeness-splat-train ../data/synthetic --out ../runs/synthetic
 # real: capture with captureFromImages() (see training.md), then
-uv run likeness-splat-train ../data/<subject> --out ../runs/<subject> --iters 12000
+uv run likeness-splat-train ../data/<subject> --out ../runs/<subject> --iters 30000 --max-gaussians 300000
 ```
 
 Scores vary by a few tenths of a dB between runs.

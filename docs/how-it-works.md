@@ -69,6 +69,12 @@ shape. Two things matter for training:
   weights, against MediaPipe's 2D landmarks ([`src/pnp.ts`](../src/pnp.ts)). On ground truth this halves the
   mesh misalignment (22 → 12 px at 512 px) and brings depth within about 3%.
 
+- **Optional mouth refit** ([`src/expressionFit.ts`](../src/expressionFit.ts)). The mouth and jaw weights can be
+  refit to MediaPipe's 2D lip and chin landmarks through the PnP camera (projected Gauss–Newton with a prior
+  towards the tracked values). It tightens the landmark fit (3.8 → 3.5 px on INSTA, 4.5 → 4.1 mm on ground
+  truth) but didn't improve the trained avatar, so it's off by default; capture and viewer must use the same
+  setting.
+
 The focal length comes from an assumed field of view (65° for webcams) or the dataset's own intrinsics, which
 matters for research datasets cropped from long-lens footage.
 
@@ -98,6 +104,20 @@ per-frame camera corrections can receive gradients.
   (if larger than 0.35 of their triangle) or cloned, and transparent ones are pruned. Children are sampled
   from the parent's Gaussian in its triangle's local frame, so they stay bound to that triangle, as in
   GaussianAvatars. Adam moments carry over for surviving Gaussians.
+- **Perceptual loss.** After 30% of training an LPIPS-VGG term (weight 0.1, ramped in) is added on the head's
+  bounding box. Pixel losses alone average away fine texture the avatar can't place exactly; LPIPS rewards
+  texture that looks right, which is most of what reads as photoreal.
+- **Expression-dependent colour.** Appearance changes with expression: wrinkles, the shadows of the
+  nasolabial folds, the mouth interior darkening as it opens. Each Gaussian has four colour directions D_k,
+  mixed by z = M w, a learnt 4 × 57 map from the expression weights; colour = base + view term + Σ z_k D_k.
+  It's linear, so the viewer evaluates z once per frame and the shader adds four texture reads.
+- **Mip-Splatting 3D filter** (`--mip-filter`, off by default). Each Gaussian gets a minimum size: the finest detail any
+  training camera resolved at its position (√0.2 × depth / focal length), added to its covariance with the
+  matching opacity compensation. Without it, detail finer than a training pixel turns into speckle when the
+  avatar is shown larger than it was captured. The radius is recomputed every 1000 steps and after each
+  densification round, and stored with the avatar. On INSTA's long-lens footage (about 0.65 mm per pixel at
+  the face) the radius is a fraction of a millimetre and the filter made no measurable difference, so it's
+  off by default; it matters more for close, wide captures.
 - **Mouth interior.** Teeth, gums and tongue are only visible with the mouth open, so they're the least
   constrained part. ICT's jaw expressions already move the lower teeth and gums with the jaw; on top of that,
   interior Gaussians get no view-dependent colour (which otherwise extrapolates to coloured speckles at new
@@ -116,6 +136,9 @@ Training resolution is 512×512 at about 15 ms per step for 46k Gaussians.
   (about 2 ms, whatever the number of Gaussians) and uploads them; the vertex shader places each Gaussian.
 - **Projection** matches the trainer: pinhole EWA splatting with a 0.3 px² low-pass and Mip-Splatting's
   opacity compensation, colours written as sRGB.
+- **Framing.** The avatar file records the training lens (vertical field of view) and camera distance, and the
+  viewer starts from the same lens. Viewing a long-lens capture through a close, wide camera exaggerates the
+  nose and flattens the ears, which reads as a different person; the training lens keeps the proportions.
 - **Sorting.** A back-to-front 16-bit counting sort, re-run when the mesh or the view changes. Depths come from
   per-triangle coefficients (depth = d₀ + a·m), so Gaussians are never placed on the CPU.
 
