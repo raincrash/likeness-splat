@@ -19,7 +19,7 @@ flowchart LR
   end
   fit --> file[(".lsplat avatar")]
   subgraph view["View (browser)"]
-    live["likeness tracking<br/>(Web Workers)"] --> pose["mesh + triangle frames<br/>(CPU, ~1.5 ms)"]
+    live["likeness tracking<br/>(Web Workers)"] --> pose["mesh + triangle frames<br/>(CPU, ~2 ms)"]
     file --> gpu
     pose --> gpu["place, project, sort, blend<br/>(WebGL2)"]
   end
@@ -93,6 +93,16 @@ per-frame camera corrections can receive gradients.
   captures what tracking gets consistently wrong. It's stored with the avatar and applied when driving it.
 - **Per-frame camera refinement** is available (`--refine-cameras`) but off by default: after PnP it didn't
   help.
+- **Adaptive densification** ([`densify.py`](../trainer/likeness_splat/densify.py)). Every 500 steps until 60%
+  of training, the top 10% of visible Gaussians by average absolute screen-space gradient (AbsGS) are split
+  (if larger than 0.35 of their triangle) or cloned, and transparent ones are pruned. Children are sampled
+  from the parent's Gaussian in its triangle's local frame, so they stay bound to that triangle, as in
+  GaussianAvatars. Adam moments carry over for surviving Gaussians.
+- **Mouth interior.** Teeth, gums and tongue are only visible with the mouth open, so they're the least
+  constrained part. ICT's jaw expressions already move the lower teeth and gums with the jaw; on top of that,
+  interior Gaussians get no view-dependent colour (which otherwise extrapolates to coloured speckles at new
+  angles), a tighter scale limit (0.3 of a triangle instead of 0.6), and the region around the mouth gets an
+  extra L1 term (`--mouth-weight`). Evaluation reports PSNR in that region separately.
 
 Training resolution is 512×512 at about 15 ms per step for 46k Gaussians.
 
@@ -103,10 +113,10 @@ Training resolution is 512×512 at about 15 ms per step for 46k Gaussians.
 
 - **Posing on the GPU.** Static Gaussian data (triangle index, local mean and covariance, colour, view-dependent
   term) lives in float textures. Each tracked frame, the CPU evaluates the mesh and the bound triangles' frames
-  (about 1.5 ms, whatever the number of Gaussians) and uploads them; the vertex shader places each Gaussian.
+  (about 2 ms, whatever the number of Gaussians) and uploads them; the vertex shader places each Gaussian.
 - **Projection** matches the trainer: pinhole EWA splatting with a 0.3 px² low-pass and Mip-Splatting's
   opacity compensation, colours written as sRGB.
 - **Sorting.** A back-to-front 16-bit counting sort, re-run when the mesh or the view changes. Depths come from
   per-triangle coefficients (depth = d₀ + a·m), so Gaussians are never placed on the CPU.
 
-With 137k Gaussians at 1890×1292, a full update (pose, sort, render) takes about 3.4 ms.
+At 1890×1292 a full update (pose, sort, render) takes about 3.4 ms with 137k Gaussians and 5.7 ms with 172k.

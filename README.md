@@ -25,8 +25,8 @@ video or any stream; the mesh deforms, and the splats follow.
 
 > [!IMPORTANT]
 > **End to end on a laptop.** Capture from a video or webcam in the browser, train on the Mac's GPU in
-> 1.5–6 minutes, and drive the result live at display rate: 137k Gaussians posed and rendered in about
-> 3.4 ms per frame, with no server and no CUDA.
+> 2–6 minutes, and drive the result live at display rate: 172k Gaussians posed and rendered in under 6 ms
+> per frame, with no server and no CUDA.
 
 ## Highlights
 
@@ -36,10 +36,12 @@ video or any stream; the mesh deforms, and the splats follow.
   masks and perspective (PnP) camera refinement. A synthetic mode renders exact ground truth for testing.
 - **Fast training on Apple silicon.** PyTorch on the GPU through the
   [metalsplat](https://github.com/tchauffi/metalsplat) rasteriser, about 15 ms per step at 512×512.
+- **Adaptive densification that keeps the binding.** Gaussians split and clone where the error is high, and
+  every child stays attached to its parent's triangle.
 - **Robust to tracking noise.** Per-frame expression refinement and a learnt expression correction that ships
   with the avatar.
-- **Real-time web viewer.** Gaussians posed in the vertex shader from per-triangle frames: 1.5 ms of CPU per
-  tracked frame, whatever the avatar's size. EWA projection identical to the trainer's.
+- **Real-time web viewer.** Gaussians posed in the vertex shader from per-triangle frames: about 2 ms of CPU
+  per tracked frame, whatever the avatar's size. EWA projection identical to the trainer's.
 - **Verified maths.** The TypeScript viewer and the Python trainer place every Gaussian identically, checked
   by a shared test fixture.
 
@@ -47,8 +49,8 @@ video or any stream; the mesh deforms, and the splats follow.
 
 | Avatar | Gaussians | Training | Held-out PSNR | SSIM |
 |---|---|---|---|---|
-| Synthetic, ground-truth cameras and weights | 46k | 88 s | **32.6 dB** | **0.982** |
-| Real: INSTA `person_0004`, tracked by likeness | 137k | 6 min | **26.6 dB** | **0.919** |
+| Synthetic, ground-truth cameras and weights | 89k | 2 min | **34.3 dB** | **0.985** |
+| Real: INSTA `person_0004`, tracked by likeness | 172k | 6 min | **27.0 dB** | **0.926** |
 
 Apple M5 Pro; held-out frames are unseen expression and pose combinations.
 
@@ -67,10 +69,12 @@ out.
 
 | Setting | Gaussians | Training | Held-out PSNR | SSIM |
 |---|---|---|---|---|
-| Fast: 1 per triangle, 6000 steps | 46k | 103 s | 25.9 dB | 0.912 |
-| + learnt expression correction | 46k | 102 s | 26.1 dB | 0.914 |
-| + 12000 steps | 46k | 203 s | 26.3 dB | 0.917 |
-| Best: 3 per triangle, 12000 steps, all defaults | 137k | 362 s | **26.6 dB** | **0.919** |
+| Fixed: 1 Gaussian per triangle, 6000 steps | 46k | 108 s | 26.1 dB | 0.914 |
+| Fixed: 3 per triangle, 12000 steps | 137k | 362 s | 26.6 dB | 0.919 |
+| Densified, 6000 steps (default) | 89k | 128 s | 26.8 dB | 0.923 |
+| Densified, 12000 steps | 172k | 351 s | **27.0 dB** | **0.926** |
+
+Adaptive densification beats three times as many fixed Gaussians in a third of the time.
 
 <p align="center">
   <img src="docs/images/insta-held-out.jpg" width="100%" alt="Avatar renders of four held-out INSTA frames" />
@@ -114,8 +118,8 @@ animated and tracked like a webcam), **Webcam** or **Video file**. The sample av
 2. **Train.**
    ```bash
    cd trainer
-   uv run likeness-splat-train ../data/me --out ../runs/me                          # ~90 s
-   uv run likeness-splat-train ../data/me --out ../runs/me --per-tri 3 --iters 12000  # best quality, ~6 min
+   uv run likeness-splat-train ../data/me --out ../runs/me                 # ~2 min
+   uv run likeness-splat-train ../data/me --out ../runs/me --iters 12000   # best quality, ~6 min
    ```
 3. **Drive it.** In the viewer, **Avatar…** → `runs/me/avatar.lsplat`.
 
@@ -166,13 +170,13 @@ trainer/               Python trainer (PyTorch + metalsplat)
 tests/, trainer/tests  cross-language binding and format tests
 ```
 
-Run the tests with `npm test` and `cd trainer && uv run python tests/test_binding.py`.
+Run the tests with `npm test`, and in `trainer/`: `uv run python tests/test_binding.py` and `uv run python tests/test_densify.py`.
 
 ## Limitations
 
 - Lighting is baked in: the avatar keeps the capture's light, with degree-1 view dependence.
-- A fixed number of Gaussians per triangle, without adaptive densification. Hair far from the scalp is
-  approximated, and the rarely seen mouth interior (teeth, tongue) is noisy.
+- Gaussians stay within about a triangle's size of the mesh, so hair far from the scalp is approximated. The
+  rarely seen mouth interior (teeth, tongue) is grainy under wide-open expressions.
 - Quality on real video is bounded by tracking accuracy (see [Results](docs/results.md)).
 - Training runs on Apple silicon only; the viewer runs in any WebGL2 browser.
 

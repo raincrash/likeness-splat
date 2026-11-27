@@ -40,4 +40,4 @@ Training metadata (`trainedOn`, `testPsnr`) may follow.
 
 Placement in a triangle is described in [How it works](how-it-works.md#binding-gaussians-to-triangles).
 
-Sizes: 2.6 MB for 46k Gaussians, 7.8 MB for 137k.
+Sizes: about 58 bytes per Gaussian with view-dependent colour (5.1 MB for 89k, 9.8 MB for 172k).

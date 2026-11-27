@@ -8,15 +8,15 @@ over black.
 
 | Avatar | Gaussians | Training | Held-out PSNR | SSIM |
 |---|---|---|---|---|
-| Synthetic, ground-truth cameras and weights | 46k | 6000 steps, 88 s | **32.6 dB** | **0.982** |
-| Real: INSTA `person_0004`, tracked by likeness | 137k | 12000 steps, 6 min | **26.6 dB** | **0.919** |
-| Real: same, fast setting | 46k | 6000 steps, 103 s | 25.9 dB | 0.912 |
+| Synthetic, ground-truth cameras and weights | 89k | 6000 steps, 125 s | **34.3 dB** | **0.985** |
+| Real: INSTA `person_0004`, tracked by likeness | 172k | 12000 steps, 6 min | **27.0 dB** | **0.926** |
+| Real: same, default 6000 steps | 89k | 128 s | 26.8 dB | 0.923 |
 
-| Viewer, 1890×1292, 137k Gaussians | |
-|---|---|
-| CPU per tracked frame (mesh and triangle frames) | 1.5 ms |
-| Full update: pose, re-sort, render | 3.4 ms |
-| Avatar file | 2.6 MB (46k Gaussians), 7.8 MB (137k) |
+| Viewer, 1890×1292 | 137k Gaussians | 172k Gaussians |
+|---|---|---|
+| CPU per tracked frame (mesh and triangle frames) | 1.5 ms | 2.2 ms |
+| Full update: pose, re-sort, render | 3.4 ms | 5.7 ms |
+| Avatar file | 7.8 MB | 9.8 MB (5.1 MB for 89k) |
 
 ## Synthetic data
 
@@ -28,10 +28,10 @@ roll ±10°), 540 for training and 60 held out.
 </p>
 <p align="center"><sub>Held-out frames: ground truth (left of each pair) and the avatar trained on ground-truth data.</sub></p>
 
-With exact cameras and weights the avatar reproduces unseen expressions and poses at 32.6 dB: the binding,
-the rasteriser and the training are not the bottleneck. View-dependent colour accounts for 2.1 dB of that
-(30.5 dB without), because the synthetic head is lit by fixed directional lights and its shading changes with
-every head turn.
+With exact cameras and weights the avatar reproduces unseen expressions and poses at 34.3 dB: the binding,
+the rasteriser and the training are not the bottleneck. Two additions account for most of that: view-dependent
+colour (30.5 → 32.6 dB, because the synthetic head is lit by fixed directional lights and its shading changes
+with every head turn) and adaptive densification (32.6 → 34.3 dB, 46k → 89k Gaussians).
 
 ## Tracking versus ground truth
 
@@ -67,13 +67,23 @@ Subject `person_0004` of the [INSTA](https://github.com/Zielon/INSTA) dataset: 1
 a consenting study participant, tracked by likeness with the sequence's intrinsics (12.3° field of view);
 1465 frames tracked, 1319 for training, 146 held out.
 
-| Setting | Held-out PSNR | SSIM | Training |
-|---|---|---|---|
-| 1 Gaussian per triangle, 6000 steps | 25.9 dB | 0.912 | 103 s |
-| + expression correction, no per-frame refinement | 26.05 dB | 0.914 | 102 s |
-| + 12000 steps | 26.25 dB | 0.917 | 203 s |
-| 3 Gaussians per triangle, 12000 steps | 26.6 dB | 0.920 | 323 s |
-| 3 per triangle, 12000 steps, view-dependent colour, all defaults | 26.6 dB | 0.919 | 362 s |
+| Setting | Gaussians | Held-out PSNR | SSIM | Mouth PSNR | Training |
+|---|---|---|---|---|---|
+| 1 Gaussian per triangle, 6000 steps | 46k | 25.9 dB | 0.912 | | 103 s |
+| + expression correction, no per-frame refinement | 46k | 26.05 dB | 0.914 | | 102 s |
+| + 12000 steps | 46k | 26.25 dB | 0.917 | | 203 s |
+| 3 Gaussians per triangle, 12000 steps | 137k | 26.6 dB | 0.920 | | 323 s |
+| 3 per triangle, 12000 steps, view-dependent colour | 137k | 26.6 dB | 0.919 | | 362 s |
+| Densification ablation, 6000 steps: baseline | 46k | 26.06 dB | 0.914 | 28.87 dB | 108 s |
+| … + densification | 89k | **26.77 dB** | **0.923** | 29.18 dB | 128 s |
+| … + extra mouth loss weight | 46k | 25.99 dB | 0.913 | 28.99 dB | 119 s |
+| … + both | 89k | 26.51 dB | 0.921 | 29.18 dB | 141 s |
+| Densified, 12000 steps (best) | 172k | **27.04 dB** | **0.926** | **29.26 dB** | 351 s |
+
+Densification is the largest single gain: with 89k adaptively placed Gaussians it beats 137k fixed ones in a
+third of the time. An extra loss weight around the mouth barely helps the mouth and costs overall quality, so
+it's off by default (`--mouth-weight`). Removing view-dependent colour from the mouth interior doesn't show in
+these scores but removes the coloured speckles it produced at new angles.
 
 <p align="center">
   <img src="images/insta-held-out.jpg" width="100%" alt="Avatar renders of four held-out INSTA frames" />
@@ -81,8 +91,8 @@ a consenting study participant, tracked by likeness with the sequence's intrinsi
 <p align="center"><sub>Avatar renders of held-out frames, posed with tracked weights (best setting).</sub></p>
 
 Hair, skin, head pose and mouth shapes reproduce well. Fine skin texture is softer than in the footage, and
-the mouth interior (teeth, tongue), rarely visible in the frames, is noisy and breaks up under wide-open
-expressions. The capture's light is soft, so view-dependent colour adds little here.
+the mouth interior (teeth, tongue), rarely visible in the frames, stays grainy under wide-open expressions.
+The capture's light is soft, so view-dependent colour adds little here.
 
 Renders are shown for non-commercial research; INSTA's frames and the trained avatar are not redistributed.
 
@@ -92,7 +102,7 @@ Renders are shown for non-commercial research; INSTA's frames and the trained av
 # synthetic: capture.html -> Synthetic dataset -> Capture, then
 cd trainer && uv run likeness-splat-train ../data/synthetic --out ../runs/synthetic
 # real: capture with captureFromImages() (see training.md), then
-uv run likeness-splat-train ../data/<subject> --out ../runs/<subject> --per-tri 3 --iters 12000
+uv run likeness-splat-train ../data/<subject> --out ../runs/<subject> --iters 12000
 ```
 
 Scores vary by a few tenths of a dB between runs.

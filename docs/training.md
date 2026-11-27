@@ -59,14 +59,14 @@ cd trainer
 uv run likeness-splat-train ../data/me --out ../runs/me
 ```
 
-About 90 seconds for 6000 steps. For the best quality add `--per-tri 3 --iters 12000` (137k Gaussians, about
-6 minutes). The trainer prints held-out PSNR and SSIM (every tenth frame is held out) and writes:
+About 2 minutes for 6000 steps (about 90k Gaussians after densification). For the best quality use
+`--iters 12000` (about 170k Gaussians, 6 minutes). The trainer prints held-out PSNR and SSIM (every tenth frame is held out) and writes:
 
 | File | |
 |---|---|
 | `avatar.lsplat` | The avatar, for the viewer |
 | `test-previews.png` | Held-out frames: ground truth next to the render |
-| `metrics.json` | Scores, timings and the loss history |
+| `metrics.json` | Scores (including PSNR around the mouth), Gaussian count, timings and the loss history |
 
 ### Options
 
@@ -79,6 +79,10 @@ About 90 seconds for 6000 steps. For the best quality add `--per-tri 3 --iters 1
 | `--refine-expressions` | auto (on for tracked data) | Per-frame expression weight refinement |
 | `--expression-correction` | auto (on for tracked data) | Learnt gain and offset on tracked weights, stored with the avatar |
 | `--refine-cameras` | off | Per-frame camera corrections |
+| `--densify` | on | Adaptive density control (split, clone, prune), keeping each Gaussian bound to its triangle |
+| `--densify-top` | 0.1 | Fraction of visible Gaussians split or cloned per round |
+| `--max-gaussians` | 200000 | Densification budget |
+| `--mouth-weight` | 1.0 | Extra L1 weight around the mouth |
 | `--eval-data` | | Score on another dataset's held-out frames |
 | `--ict` | `public/likeness/ict` | The ICT model files (copied from likeness by `npm run assets`) |
 
