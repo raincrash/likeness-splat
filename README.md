@@ -25,6 +25,9 @@
 - **Drive it live** in any WebGL2 browser: about 2 ms of CPU per tracked frame for a 300k-Gaussian avatar.
 - **Datasets from any video** with [likeness-capture](https://github.com/raincrash/likeness-capture), including
   upper-body footage, with a fixed held-out set for evaluation.
+- **Measured on held-out frames** with [likeness-metrics](https://github.com/raincrash/likeness-metrics): PSNR,
+  SSIM and LPIPS over the frame and inside the face, face scores with confidence intervals, and paired tests
+  between runs.
 
 ## Make an avatar
 
