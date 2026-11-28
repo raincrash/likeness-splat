@@ -9,8 +9,11 @@ import { observedLandmarks, refineFrame } from "./expressionFit.js";
 const WASM_URL = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm";
 const SEGMENTER_URL =
   "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite";
-/** selfie_multiclass categories kept in the mask: hair, body skin (neck), face skin. */
-const KEEP = new Set([1, 2, 3]);
+/**
+ * selfie_multiclass categories kept in the mask: hair, body skin (neck), face skin, and "others", which is
+ * where glasses land. Clothes (4) and the background (0) are dropped.
+ */
+const KEEP = new Set([1, 2, 3, 5]);
 const SIZE = 512;
 
 export interface VideoCaptureOptions {
@@ -133,15 +136,16 @@ export async function captureFromVideo(video: HTMLVideoElement, tracker: Likenes
     const mask = res.categoryMask!;
     const cat = mask.getAsUint8Array();
     const mw = mask.width, mh = mask.height;
+    const keep = new Uint8Array(SIZE * SIZE);
     for (let y = 0; y < SIZE; y++) {
-      for (let x = 0; x < SIZE; x++) {
-        const o = (y * SIZE + x) * 4;
-        const keep = KEEP.has(cat[Math.floor((y * mh) / SIZE) * mw + Math.floor((x * mw) / SIZE)]);
-        // Outside the video (crop past the edge) stays transparent: alpha already 0 there.
-        img.data[o + 3] = keep ? img.data[o + 3] : 0;
-      }
+      for (let x = 0; x < SIZE; x++) keep[y * SIZE + x] = KEEP.has(cat[Math.floor((y * mh) / SIZE) * mw + Math.floor((x * mw) / SIZE)]) ? 1 : 0;
     }
     res.close();
+    fillHoles(keep, SIZE);
+    for (let i = 0; i < SIZE * SIZE; i++) {
+      // Outside the video (crop past the edge) stays transparent: alpha is already 0 there.
+      if (!keep[i]) img.data[i * 4 + 3] = 0;
+    }
     ctx.putImageData(img, 0, 0);
     const file = `${String(index).padStart(6, "0")}.png`;
     pending.push(new Promise<Blob>((ok, fail) => crop.toBlob((b) => (b ? ok(b) : fail(new Error("toBlob failed"))), "image/png"))
@@ -166,6 +170,36 @@ export async function captureFromVideo(video: HTMLVideoElement, tracker: Likenes
 }
 
 const pending: Promise<void>[] = [];
+
+/**
+ * Marks as kept every unkept pixel the image border can't reach: holes enclosed by the head (a stray
+ * misclassification, a reflection on glasses) would otherwise train see-through spots into the avatar.
+ */
+export function fillHoles(keep: Uint8Array, size: number): void {
+  const outside = new Uint8Array(size * size);
+  const stack: number[] = [];
+  const push = (i: number) => {
+    if (!keep[i] && !outside[i]) {
+      outside[i] = 1;
+      stack.push(i);
+    }
+  };
+  for (let k = 0; k < size; k++) {
+    push(k);
+    push((size - 1) * size + k);
+    push(k * size);
+    push(k * size + size - 1);
+  }
+  while (stack.length) {
+    const i = stack.pop()!;
+    const x = i % size, y = (i / size) | 0;
+    if (x > 0) push(i - 1);
+    if (x < size - 1) push(i + 1);
+    if (y > 0) push(i - size);
+    if (y < size - 1) push(i + size);
+  }
+  for (let i = 0; i < size * size; i++) if (!keep[i] && !outside[i]) keep[i] = 1;
+}
 
 /**
  * The dataset camera of a tracked frame. likeness's head pose maps model points to camera space
