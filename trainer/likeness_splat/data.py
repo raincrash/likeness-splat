@@ -1,4 +1,4 @@
-"""Datasets written by capture.html (see src/dataset.ts for the format)."""
+"""Datasets written by likeness-capture (real footage) or synthetic.html (see src/dataset.ts for the format)."""
 
 from __future__ import annotations
 

@@ -30,6 +30,8 @@ from .binding import matrix_to_quat, place, quat_mul, triangle_frames
 from .data import Frame, load_dataset
 from .densify import densify_and_prune
 from .export import write_avatar
+from likeness_capture.evaluate import face_regions, face_scores, summarize
+
 from .ict import load_ict
 
 # The ICT parts likeness's built-in head renders (the sclera shells, eyelash cards, tear ducts and eye
@@ -44,7 +46,6 @@ DYN_RANK = 4
 # Gaussians, and extra weight in the loss around the mouth.
 MOUTH_INTERIOR = ["mouth_socket", "gums_tongue", "teeth"]
 
-REPO = Path(__file__).resolve().parents[2]
 
 
 class Avatar(torch.nn.Module):
@@ -215,14 +216,16 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("data", help="dataset folder (frames.json + images)")
     ap.add_argument("--out", required=True, help="output folder (avatar.lsplat, previews, metrics)")
-    ap.add_argument("--ict", default=str(REPO / "public/likeness/ict"), help="folder with ict.json + ict.bin")
-    ap.add_argument("--iters", type=int, default=6000)
+    ap.add_argument("--ict", help="folder with ict.json + ict.bin (default: the files bundled with likeness-capture)")
+    ap.add_argument("--iters", type=int, default=30000)
     ap.add_argument("--per-tri", type=int, default=1, help="Gaussians per bound triangle")
     ap.add_argument("--view-dependent", choices=["on", "off"], default="on",
                     help="degree-1 view-dependent colour (pose-dependent shading)")
     ap.add_argument("--densify", choices=["on", "off"], default="on",
                     help="adaptive density control: split/clone where the error is high, prune transparent Gaussians")
-    ap.add_argument("--max-gaussians", type=int, default=200_000, help="densification budget")
+    ap.add_argument("--max-gaussians", type=int, default=300_000, help="densification budget")
+    ap.add_argument("--quick", action="store_true",
+                    help="preview recipe: 6000 steps, 200k Gaussians (~7 min); the defaults favour quality (~45 min)")
     ap.add_argument("--densify-top", type=float, default=0.1,
                     help="fraction of visible Gaussians (highest screen-space gradient) split or cloned per round")
     ap.add_argument("--mip-filter", choices=["on", "off"], default="off",
@@ -240,6 +243,7 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--log-every", type=int, default=250)
     ap.add_argument("--eval-data", help="evaluate on this dataset's test frames instead (e.g. ground truth for a tracked copy)")
+    ap.add_argument("--dump-test", help="write each held-out frame's render (RGB on black, PNG named like the frame) here")
     ap.add_argument("--refine-cameras", choices=["auto", "on", "off"], default="off",
                     help="learn per-frame camera corrections (auto: on for tracked datasets)")
     ap.add_argument("--refine-expressions", choices=["auto", "on", "off"], default="auto",
@@ -249,6 +253,8 @@ def main() -> None:
                     help="learn a per-expression gain and offset on tracked weights, kept in the avatar and applied "
                          "when driving it (auto: on for tracked datasets)")
     args = ap.parse_args()
+    if args.quick:
+        args.iters, args.max_gaussians = 6000, 200_000
 
     device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
     if device.type != "mps":
@@ -432,6 +438,9 @@ def main() -> None:
         except Exception:  # noqa: BLE001 (metric only)
             lpips_eval = None
     previews = []
+    # Held-out frames from likeness-capture come with a face region (eval/), scored on the source pixels.
+    regions = face_regions(Path(args.eval_data or args.data))
+    face_rows = []
     with torch.no_grad():
         for i, frame in enumerate(test):
             verts = ict.evaluate(base, corrected(frame.weights).clamp(-0.2, 1.2))
@@ -439,7 +448,23 @@ def main() -> None:
             pred = render(avatar, verts, btris, frame, data.width, data.height, black, filter3d=filt,
                           z=dyn_z(w_eval)).clamp(0, 1)
             gt = target_image(frame, black)
+            if args.dump_test:
+                Path(args.dump_test).mkdir(parents=True, exist_ok=True)
+                Image.fromarray((pred.cpu().numpy() * 255).round().astype(np.uint8)).save(Path(args.dump_test) / frame.file)
             scores.append(psnr(pred, gt).item())
+            if frame.file in regions:
+                face, source_index = regions[frame.file]
+                gt_rgb = frame.image[..., :3].float() / 255
+                row = {"file": frame.file, "source_index": source_index,
+                       **face_scores(pred.cpu().numpy(), gt_rgb.cpu().numpy(), face)}
+                if lpips_eval is not None:
+                    # LPIPS on the face's bounding box, everything outside the face region set to black in both.
+                    ys, xs = np.nonzero(face)
+                    m = torch.from_numpy(face).to(device)[..., None].float()
+                    box = (slice(ys.min(), ys.max() + 1), slice(xs.min(), xs.max() + 1))
+                    a, b = (pred * m)[box].permute(2, 0, 1)[None], (gt_rgb * m)[box].permute(2, 0, 1)[None]
+                    row["lpips"] = lpips_eval(a, b, normalize=True).item()
+                face_rows.append(row)
             ssims.append(ssim(pred, gt).item())
             if lpips_eval is not None:
                 lpips_scores.append(lpips_eval(pred.permute(2, 0, 1)[None], gt.permute(2, 0, 1)[None], normalize=True).item())
@@ -469,6 +494,7 @@ def main() -> None:
         "test_lpips_vgg": float(np.mean(lpips_scores)) if lpips_scores else None,
         "test_zoom2x_psnr": float(np.mean(zoom_scores)) if zoom_scores else None,
         "gaussians_final": int(avatar.tri.shape[0]),
+        **({"face": summarize(face_rows, len(train))} if face_rows else {}),
         "history": history,
     }
     print(f"test: PSNR {metrics['test_psnr']:.2f} dB, SSIM {metrics['test_ssim']:.4f}, "
@@ -476,6 +502,11 @@ def main() -> None:
           f"{metrics['test_mouth_psnr'] or float('nan'):.2f} dB, 2x zoom PSNR {metrics['test_zoom2x_psnr'] or float('nan'):.2f} dB "
           f"over {len(test)} held-out frames; "
           f"{metrics['gaussians_final']} Gaussians, trained in {metrics['train_seconds']:.0f} s", flush=True)
+    if face_rows:
+        lp = metrics["face"].get("face_lpips")
+        print(f"held-out face: PSNR {metrics['face']['face_psnr']:.2f} dB, SSIM {metrics['face']['face_ssim']:.4f}, "
+              f"LPIPS {lp if lp is not None else float('nan'):.4f} "
+              f"over {len(face_rows)} frames (compare runs with likeness-splat-compare)", flush=True)
     (out / "metrics.json").write_text(json.dumps(metrics, indent=2))
     if previews:
         grid = torch.cat(previews, dim=0).cpu().numpy()

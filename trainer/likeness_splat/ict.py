@@ -1,19 +1,18 @@
-"""The ICT-FaceKit face model as likeness ships it (ict.json + ict.bin), in PyTorch.
+"""The ICT-FaceKit face model in PyTorch, loaded through likeness-capture.
 
-Mirrors likeness's IctModel: positions = neutral + sum_k id_k * identity_k + sum_e w_e * expression_e,
+likeness-capture (the capture stage of the pipeline) ships the ICT files likeness converts and the NumPy
+loader; this wraps them as tensors. Positions = neutral + sum_k id_k * identity_k + sum_e w_e * expression_e,
 in metres, y up, face towards +z.
 """
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import torch
-
-_DTYPES = {"float32": "<f4", "uint32": "<u4", "uint16": "<u2", "int16": "<i2", "int8": "i1"}
+from likeness_capture.ict.model import load_ict as _load_ict_numpy
 
 
 @dataclass
@@ -51,34 +50,15 @@ class IctModel:
         return torch.cat(idx)
 
 
-def load_ict(folder: str | Path, device: torch.device | str = "cpu") -> IctModel:
-    folder = Path(folder)
-    meta = json.loads((folder / "ict.json").read_text())
-    buf = (folder / "ict.bin").read_bytes()
-
-    def arr(name: str) -> np.ndarray:
-        a = meta["arrays"][name]
-        n = int(np.prod(a["shape"]))
-        return np.frombuffer(buf, dtype=_DTYPES[a["dtype"]], count=n, offset=a["offset"]).reshape(a["shape"])
-
-    n_v = meta["n_verts"]
-    names = meta["expression_names"]
-    ptr = arr("expr_ptr").astype(np.int64)
-    index = arr("expr_index").astype(np.int64)
-    delta = arr("expr_delta").astype(np.float32)
-    expressions = np.zeros((len(names), n_v, 3), dtype=np.float32)
-    for e, scale in enumerate(meta["expr_scales"]):
-        a, b = ptr[e], ptr[e + 1]
-        expressions[e, index[a:b]] = delta[a:b] * np.float32(scale)
-    id_delta = arr("id_delta").astype(np.float32)
-    identities = id_delta * np.asarray(meta["id_scales"], dtype=np.float32)[:, None, None]
-
+def load_ict(folder: str | Path | None = None, device: torch.device | str = "cpu") -> IctModel:
+    """The ICT model as tensors. ``folder`` overrides the files bundled with likeness-capture."""
+    m = _load_ict_numpy(folder)
     t = lambda x, dt=torch.float32: torch.from_numpy(np.array(x, copy=True)).to(device=device, dtype=dt)  # noqa: E731
     return IctModel(
-        expression_names=list(names),
-        parts=meta["parts"],
-        tris=t(arr("tris").astype(np.int64), torch.long),
-        neutral=t(arr("neutral")),
-        identities=t(identities),
-        expressions=t(expressions),
+        expression_names=list(m.expression_names),
+        parts=m.parts,
+        tris=t(m.tris.astype(np.int64), torch.long),
+        neutral=t(m.neutral),
+        identities=t(m.identities),
+        expressions=t(m.expressions),
     )
