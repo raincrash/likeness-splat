@@ -9,8 +9,7 @@
 // The same fit runs at capture and in the live viewer, so the avatar is driven as it was trained.
 import type { LandmarkModel, LikenessTracker } from "likeness";
 import type { DatasetFrame } from "./dataset.js";
-import { cameraFromHead } from "./captureVideo.js";
-import { posedLandmarks, refinePose } from "./pnp.js";
+import { cameraFromHead, posedLandmarks, refinePose } from "./pnp.js";
 
 type Cam = Pick<DatasetFrame, "R_wc" | "t_wc" | "fx" | "fy" | "cx" | "cy">;
 

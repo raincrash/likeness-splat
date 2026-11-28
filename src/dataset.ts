@@ -1,4 +1,5 @@
-// The training dataset format written by capture.html and read by trainer/likeness_splat/data.py.
+// The training dataset format: written by likeness-capture (export stage) for real footage and by
+// synthetic.html for the synthetic reference set, read by trainer/likeness_splat/data.py.
 //
 // data/<name>/frames.json + one RGBA PNG per frame (alpha = the head's mask).
 // Cameras are pinhole, OpenCV convention (x right, y down, z forward), mapping ICT model space

@@ -3,9 +3,7 @@
 // without a camera; real captures (tracked mode) use the same format.
 import "./assets.js";
 import * as THREE from "three";
-import { LikenessAvatar, LikenessTracker } from "likeness";
-import { captureFromVideo } from "./captureVideo.js";
-import { FAITHFUL_DRIVE } from "./tracking.js";
+import { LikenessAvatar } from "likeness";
 import { putFile, type Dataset, type DatasetFrame } from "./dataset.js";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -153,99 +151,3 @@ $("run").onclick = async () => {
 };
 (window as unknown as { capture: typeof capture }).capture = capture;
 log("Ready.");
-
-// --- tracked capture from a video, the webcam, or the demo performer ---------------------------------
-
-let tracker: LikenessTracker | null = null;
-let abort: AbortController | null = null;
-const vlog = (m: string) => ($("vlog").textContent = m);
-const preview = $<HTMLVideoElement>("vpreview");
-
-async function runVideo(setup: () => Promise<void>, cleanup?: () => void) {
-  const buttons = ["vcam", "vdemo", "run"].map((id) => $<HTMLButtonElement>(id));
-  buttons.forEach((b) => (b.disabled = true));
-  $<HTMLButtonElement>("vstop").disabled = false;
-  abort = new AbortController();
-  try {
-    // process() needs the main-thread backend; little smoothing, so weights don't lag the images.
-    tracker ??= await LikenessTracker.create({ worker: false, options: { ...FAITHFUL_DRIVE, smoothing: 0.1 } });
-    await setup();
-    const name = $<HTMLInputElement>("vname").value.trim() || "me";
-    await captureFromVideo(preview, tracker, { dataset: name, signal: abort.signal, onProgress: vlog });
-  } catch (err) {
-    vlog(`Failed: ${(err as Error).message}`);
-    console.error(err);
-  } finally {
-    cleanup?.();
-    buttons.forEach((b) => (b.disabled = false));
-    $<HTMLButtonElement>("vstop").disabled = true;
-  }
-}
-
-$("vstop").onclick = () => abort?.abort();
-
-$<HTMLInputElement>("vfile").onchange = (e) => {
-  const file = (e.target as HTMLInputElement).files?.[0];
-  if (!file) return;
-  void runVideo(async () => {
-    preview.srcObject = null;
-    preview.src = URL.createObjectURL(file);
-    await new Promise((r) => preview.addEventListener("loadeddata", r, { once: true }));
-  });
-};
-
-$("vcam").onclick = () => {
-  let stream: MediaStream | null = null;
-  let timer = 0;
-  void runVideo(
-    async () => {
-      stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" } });
-      preview.src = "";
-      preview.srcObject = stream;
-      timer = window.setTimeout(() => abort?.abort(), 90_000);
-    },
-    () => {
-      clearTimeout(timer);
-      stream?.getTracks().forEach((t) => t.stop());
-      preview.srcObject = null;
-    },
-  );
-};
-
-// The demo performer: this page's head, animated (talking, smiling, turning) and streamed like a camera.
-// Validates the tracked path: its dataset can be compared with the synthetic one.
-$("vdemo").onclick = () => {
-  let stop: (() => void) | null = null;
-  void runVideo(
-    async () => {
-      avatar.setBackground("#202530");
-      const idx = (n: string) => names.indexOf(n);
-      const w = new Float32Array(names.length);
-      const euler = new THREE.Euler();
-      const q = new THREE.Quaternion();
-      const t0 = performance.now();
-      stop = avatar.onRender(() => {
-        const t = (performance.now() - t0) / 1000;
-        w.fill(0);
-        const talk = Math.max(0, Math.sin(t * 2 * Math.PI * 1.6)) * (t > 2 ? 1 : 0);
-        w[idx("jawOpen")] = 0.45 * talk;
-        w[idx("mouthLowerDown_L")] = w[idx("mouthLowerDown_R")] = 0.3 * talk;
-        w[idx("mouthSmile_L")] = w[idx("mouthSmile_R")] = t > 2 ? 0.7 * Math.max(0, Math.sin(t * 0.5)) : 0;
-        w[idx("eyeBlink_L")] = w[idx("eyeBlink_R")] = t > 2 && t % 3.1 < 0.15 ? 1 : 0;
-        avatar.setExpressionWeights(w);
-        const a = t > 2 ? 1 : 0;
-        euler.set(a * 0.25 * Math.sin(t * 0.37), a * 0.6 * Math.sin(t * 0.29), a * 0.1 * Math.sin(t * 0.5), "YXZ");
-        avatar.setHeadRotation(q.setFromEuler(euler));
-      });
-      preview.src = "";
-      preview.srcObject = avatar.renderer.domElement.captureStream(30);
-      window.setTimeout(() => abort?.abort(), 60_000);
-    },
-    () => {
-      stop?.();
-      avatar.setBackground("transparent");
-      preview.srcObject = null;
-    },
-  );
-};
-

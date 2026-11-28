@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 /**
- * Dev-only endpoint for capture.html: PUT /api/dataset/<name>/<file> writes the request body to
+ * Dev-only endpoint for synthetic.html: PUT /api/dataset/<name>/<file> writes the request body to
  * data/<name>/<file>. Names are restricted to [A-Za-z0-9._-] so nothing escapes data/.
  */
 function datasetWriter(): Plugin {
@@ -40,6 +40,6 @@ export default defineConfig({
   worker: { format: "es" },
   build: {
     target: "es2022",
-    rollupOptions: { input: { index: resolve(__dirname, "index.html"), capture: resolve(__dirname, "capture.html") } },
+    rollupOptions: { input: { index: resolve(__dirname, "index.html"), synthetic: resolve(__dirname, "synthetic.html") } },
   },
 });

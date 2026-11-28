@@ -132,3 +132,37 @@ function solve6(A: Float64Array, b: Float64Array): number[] | null {
   }
   return x;
 }
+
+function quatToMat([x, y, z, w]: readonly number[]): number[] {
+  return [
+    1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y),
+    2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x),
+    2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y),
+  ];
+}
+
+/**
+ * The dataset camera of a tracked frame. likeness's head pose maps model points to camera space
+ * (x right, y up, z towards the camera, metres); OpenCV flips y and z. Intrinsics: the tracker's focal
+ * length (from its assumed field of view), principal point at the image centre, then the square crop
+ * (x, y, size in video pixels) resized to `out` pixels.
+ */
+export function cameraFromHead(
+  head: { rotation: readonly number[]; position: readonly number[] },
+  focalPx: number,
+  videoWidth: number,
+  videoHeight: number,
+  crop: { x: number; y: number; size: number; out: number },
+): Pick<DatasetFrame, "R_wc" | "t_wc" | "fx" | "fy" | "cx" | "cy"> {
+  const R = quatToMat(head.rotation);
+  const p = head.position;
+  const s = crop.out / crop.size;
+  return {
+    R_wc: [R[0], R[1], R[2], -R[3], -R[4], -R[5], -R[6], -R[7], -R[8]],
+    t_wc: [p[0], -p[1], -p[2]],
+    fx: focalPx * s,
+    fy: focalPx * s,
+    cx: (videoWidth / 2 - crop.x) * s,
+    cy: (videoHeight / 2 - crop.y) * s,
+  };
+}
