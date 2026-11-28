@@ -4,7 +4,8 @@ Training needs an Apple-silicon Mac (the rasteriser runs on the GPU through Meta
 [uv](https://docs.astral.sh/uv/). The first run installs the trainer's Python environment, including
 PyTorch and [metalsplat](https://github.com/tchauffi/metalsplat) pinned to a reviewed commit. The perceptual
 loss uses [LPIPS](https://github.com/richzhang/PerceptualSimilarity), whose VGG-16 backbone (about 530 MB) is
-downloaded into the torch cache on first use; `--lpips-weight 0` avoids it.
+downloaded into the torch cache on first use. It's also the held-out LPIPS metric, so it's loaded even with
+`--lpips-weight 0`.
 
 ## 1. Capture a dataset
 
@@ -47,7 +48,7 @@ cd trainer
 uv run likeness-splat-train ../data/me --out ../runs/me
 ```
 
-The defaults are the best-quality recipe: 30000 steps and up to 300k Gaussians, 45–60 minutes depending on the number of frames. `--quick`
+The defaults are the best-quality recipe: 30000 steps and up to 300k Gaussians, about 40–60 minutes depending on the number of frames. `--quick`
 trains a preview in about 7 minutes (6000 steps, 200k budget, about 90k used). The trainer prints held-out PSNR and SSIM
 and writes:
 

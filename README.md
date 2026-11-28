@@ -22,7 +22,7 @@
 
 - **Train on Apple silicon** with the [metalsplat](https://github.com/tchauffi/metalsplat) rasteriser:
   densification that keeps every Gaussian bound, perceptual loss, view- and expression-dependent colour.
-- **Drive it live** in any WebGL2 browser: about 2 ms of CPU per tracked frame, whatever the avatar's size.
+- **Drive it live** in any WebGL2 browser: about 2 ms of CPU per tracked frame for a 300k-Gaussian avatar.
 - **Datasets from any video** with [likeness-capture](https://github.com/raincrash/likeness-capture), including
   upper-body footage, with a fixed held-out set for evaluation.
 
@@ -41,7 +41,7 @@ uv run likeness-capture fetch sam2.1-hiera-large vitmatte-base depth-anything-v2
 # 1. Capture: 1–2 min of one face (neutral for 2 s, then head turns, talking, expressions)
 uv run likeness-capture run ~/Movies/me.mp4 --out ../likeness-splat/data/me
 
-# 2. Train (about an hour for ~1000 frames; --quick for a 7 min preview)
+# 2. Train (about 40–60 min; --quick for a 7 min preview)
 cd ../likeness-splat/trainer
 uv run likeness-splat-train ../data/me --out ../runs/me
 
@@ -94,8 +94,8 @@ Held-out frames (INSTA 60k steps, upper-body 30k), Apple M5 Pro:
 </p>
 <p align="center"><sub>In the wild: an avatar from a 90 s upper-body video, held-out frames (top) and renders (bottom).</sub></p>
 
-The gap is mostly tracking (gaze and mouth shapes): with exact cameras and expressions the same trainer reaches
-34.3 dB on synthetic data. Ablations: [Results](docs/results.md).
+The gap is mostly tracking (gaze and mouth shapes): with exact cameras and expressions the trainer reached
+34.3 dB on synthetic data (6k-step recipe). Ablations: [Results](docs/results.md).
 
 ## Documentation
 

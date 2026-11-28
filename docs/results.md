@@ -15,6 +15,11 @@ at 30k; the remaining error is tracking (gaze, mouth shapes), not training lengt
 capture-side variants (SAM 2.1 Large and ViTMatte-B, no tracker smoothing, the Mip filter) were all within
 noise at 6k steps, and per-frame camera refinement was worse (face PSNR 25.5 vs 27.8 dB).
 
+<p align="center">
+  <img src="images/insta-held-out.jpg" width="100%" alt="Four held-out INSTA frames (top) and the 60k-step avatar's renders (bottom)" />
+</p>
+<p align="center"><sub>INSTA, last-350 test frames (top) and the 60k-step avatar's renders (bottom).</sub></p>
+
 ## Earlier browser capture
 
 The tables below were measured with the earlier browser capture (since replaced by likeness-capture), on an Apple
@@ -22,7 +27,7 @@ M5 Pro (48 GB). Every tenth frame of a dataset is held out; held-out frames are
 unseen combinations of expression and head pose. PSNR and SSIM are computed on the full 512×512 frame
 over black.
 
-## Summary
+### Summary
 
 | Avatar | Gaussians | Training | Held-out PSNR | SSIM |
 |---|---|---|---|---|
@@ -38,7 +43,7 @@ The best INSTA avatar scores LPIPS-VGG 0.083 and 26.4 dB at 2× zoom.
 | Full update: pose, re-sort, render | 3.4 ms | 5.7 ms | 5.3 ms |
 | Avatar file | 7.8 MB | 9.8 MB | 20.7 MB |
 
-## Synthetic data
+### Synthetic data
 
 600 frames of likeness's built-in head with random expressions and head poses (yaw ±40°, pitch ±20°,
 roll ±10°), 540 for training and 60 held out.
@@ -53,7 +58,7 @@ the rasteriser and the training are not the bottleneck. Two additions account fo
 colour (30.5 → 32.6 dB, because the synthetic head is lit by fixed directional lights and its shading changes
 with every head turn) and adaptive densification (32.6 → 34.3 dB, 46k → 89k Gaussians).
 
-## Tracking versus ground truth
+### Tracking versus ground truth
 
 The same 600 synthetic images, tracked by likeness as a real video would be, with the true field of view.
 These runs predate view-dependent colour.
@@ -62,7 +67,7 @@ These runs predate view-dependent colour.
 |---|---|---|
 | Ground-truth cameras and weights | 30.5 dB | 0.974 |
 | Tracked, likeness default settings | 21.0 dB | 0.904 |
-| Tracked, faithful settings (`FAITHFUL_DRIVE`) | 21.7 dB | 0.914 |
+| Tracked, faithful settings (`FAITHFUL_DRIVE`) | 21.7 dB | 0.913 |
 | Tracked, faithful, per-frame expression refinement | 21.6 dB | 0.913 |
 
 <p align="center">
@@ -81,7 +86,7 @@ expression refinement (sharper features and silhouette at the same score).</sub>
 - **Assumed field of view.** With likeness's webcam default (65°) instead of the true 28°, scores drop
   further (20.0 dB); research footage is often far narrower than a webcam.
 
-## Real data
+### Real data
 
 Subject `person_0004` of the [INSTA](https://github.com/Zielon/INSTA) dataset: 1500 masked 512×512 frames of
 a consenting study participant, tracked by likeness with the sequence's intrinsics (12.3° field of view);
@@ -122,11 +127,6 @@ Densification is the largest single gain: with 89k adaptively placed Gaussians i
 third of the time. An extra loss weight around the mouth barely helps the mouth and costs overall quality, so
 it's off by default (`--mouth-weight`). Removing view-dependent colour from the mouth interior doesn't show in
 these scores but removes the coloured speckles it produced at new angles.
-
-<p align="center">
-  <img src="images/insta-held-out.jpg" width="100%" alt="Avatar renders of four held-out INSTA frames" />
-</p>
-<p align="center"><sub>Avatar renders of held-out frames, posed with tracked weights (best setting).</sub></p>
 
 Hair, skin, head pose and mouth shapes reproduce well. Fine skin texture is softer than in the footage, and
 the mouth interior (teeth, tongue), rarely visible in the frames, stays grainy under wide-open expressions.

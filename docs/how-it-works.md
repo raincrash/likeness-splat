@@ -68,16 +68,17 @@ shape. Two things matter for training:
 - **PnP camera refinement.** likeness's head pose comes from a similarity fit that also uses MediaPipe's
   landmark depths, which are only relative; the face's distance comes out 10–25% too close. Each tracked camera
   is refined with a Levenberg–Marquardt perspective fit of likeness's landmark model, posed with the frame's
-  weights, against MediaPipe's 2D landmarks ([`src/pnp.ts`](../src/pnp.ts)). On ground truth this halves the
+  weights, against MediaPipe's 2D landmarks ([`reference/pnp.ts`](../reference/pnp.ts)). On ground truth this halves the
   mesh misalignment (22 → 12 px at 512 px) and brings depth within about 3%.
 
-- **Optional mouth refit** ([`src/expressionFit.ts`](../src/expressionFit.ts)). The mouth and jaw weights can be
+- **Optional mouth refit** ([`reference/expressionFit.ts`](../reference/expressionFit.ts)). The mouth and jaw weights can be
   refit to MediaPipe's 2D lip and chin landmarks through the PnP camera (projected Gauss–Newton with a prior
   towards the tracked values). It tightens the landmark fit (3.8 → 3.5 px on INSTA, 4.5 → 4.1 mm on ground
   truth) but didn't improve the trained avatar, so it's off by default; capture and viewer must use the same
   setting.
 
-The viewer reuses the PnP and expression fits for its live refit, so they stay in `src/` here.
+The viewer drives the avatar with likeness's weights directly. The PnP and expression fits are kept in
+`reference/` as the reference implementation that likeness-capture's Python port is parity-tested against.
 
 The focal length comes from the capture: likeness-capture estimates it from the face over the clip (and warns
 when the footage can't pin it down, as with long lenses), or takes the field of view you pass.
