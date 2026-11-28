@@ -23,6 +23,7 @@ class Frame:
     image: torch.Tensor  # (H, W, 4) uint8, alpha = mask
     split: str
     file: str
+    source_index: int | None = None  # the source video frame (likeness-capture); None if unknown
 
 
 @dataclass
@@ -60,6 +61,7 @@ def load_dataset(folder: str | Path, expression_names: list[str], device: torch.
                 image=torch.from_numpy(np.array(img)).to(device),
                 split=f.get("split", "train"),
                 file=f["file"],
+                source_index=f.get("source_index"),
             )
         )
     return Dataset(

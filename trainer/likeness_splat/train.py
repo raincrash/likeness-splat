@@ -14,6 +14,7 @@ import argparse
 import json
 import math
 import time
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -212,20 +213,91 @@ def target_image(frame: Frame, background: torch.Tensor) -> torch.Tensor:
     return rgb * a + background * (1 - a)
 
 
+def load_lpips(device: torch.device, required: bool) -> torch.nn.Module | None:
+    """LPIPS-VGG, frozen. None if it can't be loaded and isn't required (it is then only a metric)."""
+    try:
+        import lpips  # noqa: PLC0415 (heavy import)
+        with warnings.catch_warnings():  # lpips's torchvision call warns that `pretrained` is deprecated
+            warnings.filterwarnings("ignore", category=UserWarning, module="torchvision")
+            net = lpips.LPIPS(net="vgg", verbose=False).to(device).eval()
+    except Exception:  # noqa: BLE001
+        if required:
+            raise
+        return None
+    for p in net.parameters():
+        p.requires_grad_(False)
+    return net
+
+
+def evaluate(avatar: Avatar, ict, base: torch.Tensor, btris: torch.Tensor, test: list[Frame], width: int, height: int,
+             filt: torch.Tensor | None, corrected, dyn_z, mouth_verts: torch.Tensor, lpips_net: torch.nn.Module | None,
+             regions: dict, dump_test: str | None, device: torch.device) -> dict:
+    """Scores the avatar on held-out frames (unseen expression + pose combinations), rendered on black."""
+    black = torch.zeros(3, device=device)
+    scores, ssims, mouth_scores, zoom_scores, lpips_scores = [], [], [], [], []
+    previews, face_rows = [], []
+    with torch.no_grad():
+        for i, frame in enumerate(test):
+            w_eval = corrected(frame.weights).clamp(-0.2, 1.2)
+            verts = ict.evaluate(base, w_eval)
+            pred = render(avatar, verts, btris, frame, width, height, black, filter3d=filt,
+                          z=dyn_z(w_eval)).clamp(0, 1)
+            gt = target_image(frame, black)
+            if dump_test:
+                Path(dump_test).mkdir(parents=True, exist_ok=True)
+                Image.fromarray((pred.cpu().numpy() * 255).round().astype(np.uint8)).save(Path(dump_test) / frame.file)
+            scores.append(psnr(pred, gt).item())
+            if frame.file in regions:
+                face, source_index = regions[frame.file]
+                gt_rgb = frame.image[..., :3].float() / 255
+                row = {"file": frame.file, "source_index": source_index,
+                       **face_scores(pred.cpu().numpy(), gt_rgb.cpu().numpy(), face)}
+                if lpips_net is not None and face.any():  # an empty face region has no box to score
+                    # LPIPS on the face's bounding box, everything outside the face region set to black in both.
+                    ys, xs = np.nonzero(face)
+                    m = torch.from_numpy(face).to(device)[..., None].float()
+                    box = (slice(ys.min(), ys.max() + 1), slice(xs.min(), xs.max() + 1))
+                    a, b = (pred * m)[box].permute(2, 0, 1)[None], (gt_rgb * m)[box].permute(2, 0, 1)[None]
+                    row["lpips"] = lpips_net(a, b, normalize=True).item()
+                face_rows.append(row)
+            ssims.append(ssim(pred, gt).item())
+            if lpips_net is not None:
+                lpips_scores.append(lpips_net(pred.permute(2, 0, 1)[None], gt.permute(2, 0, 1)[None], normalize=True).item())
+            box = mouth_box(verts, mouth_verts, frame, frame.R_wc, frame.t_wc, width, height)
+            if box:
+                x0, y0, x1, y1 = box
+                mouth_scores.append(psnr(pred[y0:y1, x0:x1], gt[y0:y1, x0:x1]).item())
+            if i < 40:
+                # Shown larger than captured: render at 2x and compare with the upscaled frame. Detail finer
+                # than the training cameras resolved shows up here as speckle (Mip-Splatting's zoom-in test).
+                z = Frame(frame.R_wc, frame.t_wc, frame.fx * 2, frame.fy * 2, frame.cx * 2, frame.cy * 2,
+                          frame.weights, frame.image, frame.split, frame.file, frame.source_index)
+                pred2 = render(avatar, verts, btris, z, width * 2, height * 2, black, filter3d=filt,
+                               z=dyn_z(w_eval)).clamp(0, 1)
+                gt2 = F.interpolate(gt.permute(2, 0, 1)[None], scale_factor=2, mode="bicubic", align_corners=False)
+                zoom_scores.append(psnr(pred2, gt2[0].permute(1, 2, 0).clamp(0, 1)).item())
+            if i < 6:
+                previews.append(torch.cat([gt, pred], dim=1))
+    return {"psnr": scores, "ssim": ssims, "mouth": mouth_scores, "zoom": zoom_scores, "lpips": lpips_scores,
+            "previews": previews, "face_rows": face_rows}
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("data", help="dataset folder (frames.json + images)")
     ap.add_argument("--out", required=True, help="output folder (avatar.lsplat, previews, metrics)")
     ap.add_argument("--ict", help="folder with ict.json + ict.bin (default: the files bundled with likeness-capture)")
-    ap.add_argument("--iters", type=int, default=30000)
+    ap.add_argument("--iters", type=int, help="training steps (default 30000, or 6000 with --quick)")
     ap.add_argument("--per-tri", type=int, default=1, help="Gaussians per bound triangle")
     ap.add_argument("--view-dependent", choices=["on", "off"], default="on",
                     help="degree-1 view-dependent colour (pose-dependent shading)")
     ap.add_argument("--densify", choices=["on", "off"], default="on",
                     help="adaptive density control: split/clone where the error is high, prune transparent Gaussians")
-    ap.add_argument("--max-gaussians", type=int, default=300_000, help="densification budget")
+    ap.add_argument("--max-gaussians", type=int,
+                    help="densification budget (default 300000, or 200000 with --quick)")
     ap.add_argument("--quick", action="store_true",
-                    help="preview recipe: 6000 steps, 200k Gaussians (~7 min); the defaults favour quality (~45 min)")
+                    help="preview recipe: 6000 steps, 200k Gaussians (about 7 min); the defaults favour quality "
+                         "(30000 steps, 300k Gaussians, about 40–60 min). Explicit --iters / --max-gaussians win")
     ap.add_argument("--densify-top", type=float, default=0.1,
                     help="fraction of visible Gaussians (highest screen-space gradient) split or cloned per round")
     ap.add_argument("--mip-filter", choices=["on", "off"], default="off",
@@ -245,7 +317,7 @@ def main() -> None:
     ap.add_argument("--eval-data", help="evaluate on this dataset's test frames instead (e.g. ground truth for a tracked copy)")
     ap.add_argument("--dump-test", help="write each held-out frame's render (RGB on black, PNG named like the frame) here")
     ap.add_argument("--refine-cameras", choices=["auto", "on", "off"], default="off",
-                    help="learn per-frame camera corrections (auto: on for tracked datasets)")
+                    help="learn per-frame camera corrections (default off; auto: on for tracked datasets)")
     ap.add_argument("--refine-expressions", choices=["auto", "on", "off"], default="auto",
                     help="learn per-frame corrections of the tracked expression weights, so the avatar fits the "
                          "images rather than tracking noise (auto: on for tracked datasets)")
@@ -253,8 +325,11 @@ def main() -> None:
                     help="learn a per-expression gain and offset on tracked weights, kept in the avatar and applied "
                          "when driving it (auto: on for tracked datasets)")
     args = ap.parse_args()
-    if args.quick:
-        args.iters, args.max_gaussians = 6000, 200_000
+    preset_iters, preset_max = (6000, 200_000) if args.quick else (30000, 300_000)
+    if args.iters is None:
+        args.iters = preset_iters
+    if args.max_gaussians is None:
+        args.max_gaussians = preset_max
 
     device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
     if device.type != "mps":
@@ -269,7 +344,16 @@ def main() -> None:
     data = load_dataset(args.data, ict.expression_names, device)
     train, test = data.split("train"), data.split("test")
     if args.eval_data:
-        test = load_dataset(args.eval_data, ict.expression_names, device).split("test")
+        eval_data = load_dataset(args.eval_data, ict.expression_names, device)
+        if (eval_data.width, eval_data.height) != (data.width, data.height):
+            raise SystemExit(f"--eval-data is {eval_data.width}x{eval_data.height}, but the training data is "
+                             f"{data.width}x{data.height}; the two must match")
+        test = eval_data.split("test")
+        seen = {f.source_index for f in train if f.source_index is not None}
+        leaked = sorted({f.source_index for f in test if f.source_index in seen})
+        if leaked:
+            print(f"warning: {len(leaked)} --eval-data test frames share a source_index with training frames "
+                  f"(e.g. {leaked[:5]}); they are not held out", flush=True)
     parts = [p for p in args.parts.split(",") if p]
     btris = ict.tris[ict.part_triangles(parts).to(device)]
     base = ict.base(data.identity)
@@ -318,12 +402,9 @@ def main() -> None:
     def dyn_z(w: torch.Tensor) -> torch.Tensor | None:
         return dyn_map @ w if dyn_map is not None else None
 
-    lpips_fn = None
-    if args.lpips_weight > 0:
-        import lpips  # noqa: PLC0415 (heavy import, only when used)
-        lpips_fn = lpips.LPIPS(net="vgg", verbose=False).to(device).eval()
-        for p in lpips_fn.parameters():
-            p.requires_grad_(False)
+    # LPIPS-VGG, loaded once: the perceptual loss (if weighted) and an evaluation metric.
+    lpips_net = load_lpips(device, required=args.lpips_weight > 0)
+    lpips_fn = lpips_net if args.lpips_weight > 0 else None
 
     opt = torch.optim.Adam([
         *([{"params": [cams.w], "lr": 2e-4}, {"params": [cams.t], "lr": 5e-5}] if cams else []),
@@ -427,62 +508,13 @@ def main() -> None:
             history.append({"iter": it, "loss": loss.item(), "psnr": p, "seconds": el})
             print(f"iter {it:6d}  loss {loss.item():.4f}  psnr {p:5.2f} dB  {el / it * 1000:.0f} ms/iter", flush=True)
 
-    # Evaluation on held-out frames (unseen expression + pose combinations), on black.
-    black = torch.zeros(3, device=device)
-    scores, ssims, mouth_scores, zoom_scores, lpips_scores = [], [], [], [], []
-    lpips_eval = lpips_fn
-    if lpips_eval is None:
-        try:
-            import lpips  # noqa: PLC0415
-            lpips_eval = lpips.LPIPS(net="vgg", verbose=False).to(device).eval()
-        except Exception:  # noqa: BLE001 (metric only)
-            lpips_eval = None
-    previews = []
     # Held-out frames from likeness-capture come with a face region (eval/), scored on the source pixels.
     regions = face_regions(Path(args.eval_data or args.data))
-    face_rows = []
-    with torch.no_grad():
-        for i, frame in enumerate(test):
-            verts = ict.evaluate(base, corrected(frame.weights).clamp(-0.2, 1.2))
-            w_eval = corrected(frame.weights).clamp(-0.2, 1.2)
-            pred = render(avatar, verts, btris, frame, data.width, data.height, black, filter3d=filt,
-                          z=dyn_z(w_eval)).clamp(0, 1)
-            gt = target_image(frame, black)
-            if args.dump_test:
-                Path(args.dump_test).mkdir(parents=True, exist_ok=True)
-                Image.fromarray((pred.cpu().numpy() * 255).round().astype(np.uint8)).save(Path(args.dump_test) / frame.file)
-            scores.append(psnr(pred, gt).item())
-            if frame.file in regions:
-                face, source_index = regions[frame.file]
-                gt_rgb = frame.image[..., :3].float() / 255
-                row = {"file": frame.file, "source_index": source_index,
-                       **face_scores(pred.cpu().numpy(), gt_rgb.cpu().numpy(), face)}
-                if lpips_eval is not None:
-                    # LPIPS on the face's bounding box, everything outside the face region set to black in both.
-                    ys, xs = np.nonzero(face)
-                    m = torch.from_numpy(face).to(device)[..., None].float()
-                    box = (slice(ys.min(), ys.max() + 1), slice(xs.min(), xs.max() + 1))
-                    a, b = (pred * m)[box].permute(2, 0, 1)[None], (gt_rgb * m)[box].permute(2, 0, 1)[None]
-                    row["lpips"] = lpips_eval(a, b, normalize=True).item()
-                face_rows.append(row)
-            ssims.append(ssim(pred, gt).item())
-            if lpips_eval is not None:
-                lpips_scores.append(lpips_eval(pred.permute(2, 0, 1)[None], gt.permute(2, 0, 1)[None], normalize=True).item())
-            box = mouth_box(verts, mouth_verts, frame, frame.R_wc, frame.t_wc, data.width, data.height)
-            if box:
-                x0, y0, x1, y1 = box
-                mouth_scores.append(psnr(pred[y0:y1, x0:x1], gt[y0:y1, x0:x1]).item())
-            if i < 40:
-                # Shown larger than captured: render at 2x and compare with the upscaled frame. Detail finer
-                # than the training cameras resolved shows up here as speckle (Mip-Splatting's zoom-in test).
-                z = Frame(frame.R_wc, frame.t_wc, frame.fx * 2, frame.fy * 2, frame.cx * 2, frame.cy * 2,
-                          frame.weights, frame.image, frame.split, frame.file)
-                pred2 = render(avatar, verts, btris, z, data.width * 2, data.height * 2, black, filter3d=filt,
-                               z=dyn_z(w_eval)).clamp(0, 1)
-                gt2 = F.interpolate(gt.permute(2, 0, 1)[None], scale_factor=2, mode="bicubic", align_corners=False)
-                zoom_scores.append(psnr(pred2, gt2[0].permute(1, 2, 0).clamp(0, 1)).item())
-            if i < 6:
-                previews.append(torch.cat([gt, pred], dim=1))
+    ev = evaluate(avatar, ict, base, btris, test, data.width, data.height, filt, corrected, dyn_z, mouth_verts,
+                  lpips_net, regions, args.dump_test, device)
+    scores, ssims, mouth_scores, zoom_scores, lpips_scores = (
+        ev["psnr"], ev["ssim"], ev["mouth"], ev["zoom"], ev["lpips"])
+    previews, face_rows = ev["previews"], ev["face_rows"]
     metrics = {
         "train_seconds": time.time() - t_train,
         "iters": args.iters,
@@ -497,11 +529,15 @@ def main() -> None:
         **({"face": summarize(face_rows, len(train))} if face_rows else {}),
         "history": history,
     }
-    print(f"test: PSNR {metrics['test_psnr']:.2f} dB, SSIM {metrics['test_ssim']:.4f}, "
-          f"LPIPS {metrics['test_lpips_vgg'] if metrics['test_lpips_vgg'] is not None else float('nan'):.4f}, mouth PSNR "
-          f"{metrics['test_mouth_psnr'] or float('nan'):.2f} dB, 2x zoom PSNR {metrics['test_zoom2x_psnr'] or float('nan'):.2f} dB "
-          f"over {len(test)} held-out frames; "
-          f"{metrics['gaussians_final']} Gaussians, trained in {metrics['train_seconds']:.0f} s", flush=True)
+    if scores:
+        print(f"test: PSNR {metrics['test_psnr']:.2f} dB, SSIM {metrics['test_ssim']:.4f}, "
+              f"LPIPS {metrics['test_lpips_vgg'] if metrics['test_lpips_vgg'] is not None else float('nan'):.4f}, mouth PSNR "
+              f"{metrics['test_mouth_psnr'] or float('nan'):.2f} dB, 2x zoom PSNR {metrics['test_zoom2x_psnr'] or float('nan'):.2f} dB "
+              f"over {len(test)} held-out frames; "
+              f"{metrics['gaussians_final']} Gaussians, trained in {metrics['train_seconds']:.0f} s", flush=True)
+    else:
+        print(f"no held-out frames: skipped evaluation; "
+              f"{metrics['gaussians_final']} Gaussians, trained in {metrics['train_seconds']:.0f} s", flush=True)
     if face_rows:
         lp = metrics["face"].get("face_lpips")
         print(f"held-out face: PSNR {metrics['face']['face_psnr']:.2f} dB, SSIM {metrics['face']['face_ssim']:.4f}, "

@@ -13,7 +13,6 @@
     "test": "tsc -p tsconfig.test.json && node .test-build/tests/binding.test.js && node .test-build/tests/format.test.js"
   },
   "dependencies": {
-    "@mediapipe/tasks-vision": "^1.2.3",
     "likeness": "github:raincrash/likeness",
     "three": "0.187.0"
   },

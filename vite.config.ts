@@ -1,10 +1,11 @@
 import { defineConfig, type Plugin } from "vite";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { resolve, sep } from "node:path";
 
 /**
  * Dev-only endpoint for synthetic.html: PUT /api/dataset/<name>/<file> writes the request body to
- * data/<name>/<file>. Names are restricted to [A-Za-z0-9._-] so nothing escapes data/.
+ * data/<name>/<file>. Names are restricted to [A-Za-z0-9._-], may not start with "." (no "..") and the
+ * resolved path must stay inside data/.
  */
 function datasetWriter(): Plugin {
   const safe = /^[A-Za-z0-9._-]+$/;
@@ -13,7 +14,15 @@ function datasetWriter(): Plugin {
     configureServer(server) {
       server.middlewares.use("/api/dataset/", (req, res) => {
         const [name, file] = decodeURIComponent((req.url ?? "").replace(/^\//, "")).split("/");
-        if (req.method !== "PUT" || !name || !file || !safe.test(name) || !safe.test(file) || file.startsWith(".")) {
+        if (req.method !== "PUT" || !name || !file || !safe.test(name) || !safe.test(file) ||
+            name.startsWith(".") || file.startsWith(".")) {
+          res.statusCode = 400;
+          res.end("bad request");
+          return;
+        }
+        const root = resolve(__dirname, "data");
+        const target = resolve(root, name, file);
+        if (!target.startsWith(root + sep)) {
           res.statusCode = 400;
           res.end("bad request");
           return;
@@ -21,9 +30,8 @@ function datasetWriter(): Plugin {
         const chunks: Buffer[] = [];
         req.on("data", (c: Buffer) => chunks.push(c));
         req.on("end", () => {
-          const dir = resolve(__dirname, "data", name);
-          mkdirSync(dir, { recursive: true });
-          writeFileSync(resolve(dir, file), Buffer.concat(chunks));
+          mkdirSync(resolve(root, name), { recursive: true });
+          writeFileSync(target, Buffer.concat(chunks));
           res.end("ok");
         });
       });

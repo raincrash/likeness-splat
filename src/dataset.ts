@@ -1,5 +1,7 @@
 // The training dataset format: written by likeness-capture (export stage) for real footage and by
 // synthetic.html for the synthetic reference set, read by trainer/likeness_splat/data.py.
+// For real captures likeness-capture's export is the spec; it also writes eval/ (face regions of the
+// held-out frames, scored by the trainer).
 //
 // data/<name>/frames.json + one RGBA PNG per frame (alpha = the head's mask).
 // Cameras are pinhole, OpenCV convention (x right, y down, z forward), mapping ICT model space
@@ -17,6 +19,8 @@ export interface DatasetFrame {
   /** ICT expression weights, in `expressionNames` order. */
   weights: number[];
   split: "train" | "test";
+  /** Index of the source video frame (likeness-capture); lets held-out frames be checked against training. */
+  source_index?: number;
 }
 
 export interface Dataset {

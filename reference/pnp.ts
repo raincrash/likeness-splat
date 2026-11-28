@@ -1,3 +1,6 @@
+// REFERENCE IMPLEMENTATION, not used by the viewer. likeness-capture's Python port is parity-tested
+// against this file (likeness-capture/tests/fixtures/ts_parity.ts); keep it in step with that port.
+//
 // Perspective pose refinement (PnP) for tracked frames.
 //
 // likeness's head pose comes from a similarity fit that also uses MediaPipe's landmark depths, which
@@ -6,7 +9,7 @@
 // landmarks, which are accurate, with the landmark model posed by the frame's expression weights:
 // Gauss-Newton (Levenberg-damped) over rotation and translation, focal length fixed.
 import type { LandmarkModel } from "likeness";
-import type { DatasetFrame } from "./dataset.js";
+import type { DatasetFrame } from "../src/dataset.js";
 
 type Cam = Pick<DatasetFrame, "R_wc" | "t_wc" | "fx" | "fy" | "cx" | "cy">;
 

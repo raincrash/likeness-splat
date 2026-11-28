@@ -252,7 +252,7 @@ wheels = [
 [[package]]
 name = "likeness-capture"
 version = "0.1.0"
-source = { git = "https://github.com/raincrash/likeness-capture#288e056d70a160248460bdc660b727b4dae0bccb" }
+source = { git = "https://github.com/raincrash/likeness-capture?rev=00f03d934282a5b78a2c4e695a9419ae09da1fca#00f03d934282a5b78a2c4e695a9419ae09da1fca" }
 dependencies = [
     { name = "certifi" },
     { name = "huggingface-hub" },
@@ -279,7 +279,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "likeness-capture", git = "https://github.com/raincrash/likeness-capture" },
+    { name = "likeness-capture", git = "https://github.com/raincrash/likeness-capture?rev=00f03d934282a5b78a2c4e695a9419ae09da1fca" },
     { name = "lpips", specifier = "==0.1.4" },
     { name = "metalsplat", git = "https://github.com/tchauffi/metalsplat?rev=84e8c3a433f71c107e9387d3f72a765436c11f6e" },
     { name = "numpy", specifier = ">=2.0" },

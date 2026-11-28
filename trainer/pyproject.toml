@@ -25,7 +25,8 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.uv.sources]
-likeness-capture = { git = "https://github.com/raincrash/likeness-capture" }
+# Pinned like metalsplat; the rev is bumped with likeness-capture releases.
+likeness-capture = { git = "https://github.com/raincrash/likeness-capture", rev = "00f03d934282a5b78a2c4e695a9419ae09da1fca" }
 
 [tool.hatch.metadata]
 allow-direct-references = true

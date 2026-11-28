@@ -65,16 +65,22 @@ fixture = {
                "means": means.flatten().tolist(), "cov": upper(cov).flatten().tolist()},
 }
 out = Path(__file__).resolve().parents[2] / "tests/fixtures/binding.json"
-out.write_text(json.dumps(fixture))
-print(f"wrote {out}")
+text = json.dumps(fixture)
+if not out.exists() or out.read_text() != text:  # only when it changed, so a test run leaves the tree clean
+    out.write_text(text)
+    print(f"wrote {out}")
 
 # A tiny avatar file for tests/format.test.ts.
 import numpy as np  # noqa: E402
 
 from likeness_splat.export import write_avatar  # noqa: E402
 
+import tempfile  # noqa: E402
+
+tiny = out.parent / "tiny.lsplat"
+tmp = Path(tempfile.mkdtemp()) / "tiny.lsplat"
 write_avatar(
-    out.parent / "tiny.lsplat", triangle_count=7, tri=np.array([0, 3, 6]), mean=np.arange(9).reshape(3, 3) / 10,
+    tmp, triangle_count=7, tri=np.array([0, 3, 6]), mean=np.arange(9).reshape(3, 3) / 10,
     quat=np.tile([1.0, 0, 0, 0], (3, 1)), scale=np.full((3, 3), 0.5), color=np.array([[1.0, 0.5, 0]] * 3),
     opacity=np.array([0.0, 0.5, 1.0]), identity=[0.25], expression_names=["jawOpen"], parts=["face"],
     sh1=np.arange(27, dtype=np.float32).reshape(3, 3, 3) / 260 - 0.05,
@@ -83,4 +89,7 @@ write_avatar(
     extra={"expressionCorrection": {"gain": [1.5], "bias": [-0.1]}, "camera": {"fovY": 12.5, "distance": 1.5},
            "dynamicColor": {"map": [[0.5], [0.0], [0.0], [-0.5]]}},
 )
+if not tiny.exists() or tiny.read_bytes() != tmp.read_bytes():
+    tiny.write_bytes(tmp.read_bytes())
+    print(f"wrote {tiny}")
 raise SystemExit(1 if failures else 0)

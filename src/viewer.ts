@@ -6,7 +6,6 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { IctModel, LikenessAvatar, LikenessTracker, assetUrl, type LikenessFrame } from "likeness";
 import { SplatHead } from "./splatAvatar.js";
 import { FAITHFUL_DRIVE } from "./tracking.js";
-import { observedLandmarks, refineFrame } from "./expressionFit.js";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const msg = (text: string) => ($("msg").textContent = text);
@@ -109,22 +108,11 @@ $<HTMLInputElement>("avatarFile").onchange = async (e) => {
 const tracker = await LikenessTracker.create({ hands: false, options: FAITHFUL_DRIVE });
 const pose = $<HTMLInputElement>("pose");
 let tracked = 0;
-let fitMs = 0;
 tracker.on("frame", (f: LikenessFrame) => {
   if (!f.face || !head) return;
   tracked++;
-  // Refit the mouth and jaw to MediaPipe's 2D landmarks, exactly as at capture (expressionFit.ts), so the
-  // avatar is driven with the same kind of weights it was trained on.
-  const norm = tracker.lastFaceLandmarks;
-  const W = tracker.video.videoWidth, H = tracker.video.videoHeight;
-  if (norm && W && H) {
-    const t0 = performance.now();
-    const { weights } = refineFrame(f.face.head, tracker, observedLandmarks(tracker.landmarks, norm, W, H), W, H);
-    fitMs = performance.now() - t0;
-    head.applyTracker({ ictWeights: weights, ictNames: tracker.ictNames }, f, pose.checked);
-  } else {
-    head.applyTracker(tracker, f, pose.checked);
-  }
+  // likeness's weights as they are, with FAITHFUL_DRIVE: the same settings likeness-capture tracks with.
+  head.applyTracker(tracker, f, pose.checked);
 });
 tracker.on("error", (e: Error) => console.error(e));
 
@@ -229,7 +217,7 @@ renderer.setAnimationLoop(() => {
   if (now - lastStats > 1000) {
     const dt = (now - lastStats) / 1000;
     stats.textContent = head
-      ? `${(head.count / 1000).toFixed(0)}k Gaussians · ${Math.round(frames / dt)} fps · tracked ${Math.round((tracked - lastTracked) / dt)} fps · fit ${fitMs.toFixed(1)} ms · pose ${head.lastUpdateMs.toFixed(1)} ms`
+      ? `${(head.count / 1000).toFixed(0)}k Gaussians · ${Math.round(frames / dt)} fps · tracked ${Math.round((tracked - lastTracked) / dt)} fps · pose ${head.lastUpdateMs.toFixed(1)} ms`
       : "";
     frames = 0;
     lastTracked = tracked;

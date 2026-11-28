@@ -1,3 +1,6 @@
+// REFERENCE IMPLEMENTATION, not used by the viewer. likeness-capture's Python port is parity-tested
+// against this file (likeness-capture/tests/fixtures/ts_parity.ts); keep it in step with that port.
+//
 // Mouth and jaw weights fitted to MediaPipe's 2D landmarks.
 //
 // MediaPipe's blendshape scores under-report speech: on real footage the jaw can read ~0 while the mouth
@@ -6,9 +9,9 @@
 // mouth and jaw weights are refined by projecting likeness's landmark model, posed with them, through the
 // (PnP-refined) perspective camera onto MediaPipe's 2D landmarks: projected Gauss-Newton with box
 // constraints [0, 1] and a prior towards the tracked values, so shapes the landmarks barely see stay put.
-// The same fit runs at capture and in the live viewer, so the avatar is driven as it was trained.
+// likeness-capture has a Python port of this fit.
 import type { LandmarkModel, LikenessTracker } from "likeness";
-import type { DatasetFrame } from "./dataset.js";
+import type { DatasetFrame } from "../src/dataset.js";
 import { cameraFromHead, posedLandmarks, refinePose } from "./pnp.js";
 
 type Cam = Pick<DatasetFrame, "R_wc" | "t_wc" | "fx" | "fy" | "cx" | "cy">;
@@ -115,7 +118,7 @@ export function refineFrame(
   if (principal) [cam.cx, cam.cy] = principal;
   cam = refinePose(cam, posedLandmarks(lm, tracker.ictNames, tracker.ictWeights), observed);
   // The mouth refit is optional: on INSTA it improved the landmark fit (3.8 -> 3.5 px) but not the trained
-  // avatar, so capture and viewer leave likeness's weights as they are by default. Use the same setting for both.
+  // avatar, so it is off by default and the avatar is driven with likeness's weights as they are.
   if (!fitMouth) return { cam, weights: Float32Array.from(tracker.ictWeights) };
   const weights = fitExpressions(cam, lm, tracker.ictNames, tracker.ictWeights, observed);
   cam = refinePose(cam, posedLandmarks(lm, tracker.ictNames, weights), observed);

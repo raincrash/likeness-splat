@@ -1,5 +1,5 @@
-// likeness settings for splat avatars, shared by capture and the live viewer so the avatar is driven
-// with the same expression semantics it was trained on.
+// likeness settings for splat avatars, used by the live viewer and matching the tracking likeness-capture
+// does when it builds a dataset, so the avatar is driven with the same expression semantics it was trained on.
 //
 // likeness's defaults exaggerate expressions (gain 1.2, mouth 2x, lip motion 1.8x) so stylised avatars
 // read well; a photoreal avatar needs weights that match the face geometrically instead. On synthetic
