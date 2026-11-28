@@ -1,5 +1,22 @@
 # Results
 
+## Current pipeline (likeness-capture datasets)
+
+Held-out scores (full 512 px frame on black, and inside the face landmarks' hull), Apple M5 Pro:
+
+| Dataset | Steps | Gaussians | PSNR | SSIM | LPIPS | Face PSNR | Face SSIM | Face LPIPS |
+|---|---|---|---|---|---|---|---|---|
+| INSTA `person_0004`, last 350 frames held out | 30k | 299k | 24.54 | 0.896 | 0.113 | 30.96 | 0.868 | 0.088 |
+| same | 60k | 399k | 24.60 | 0.896 | 0.113 | 31.01 | 0.869 | 0.086 |
+| Upper-body video (90 s), 30 frames held out | 30k | 300k | 31.46 | 0.946 | 0.040 | 27.67 | 0.864 | 0.076 |
+
+Doubling training to 60k steps changes the scores by about seed-to-seed noise (±0.05 dB), so the default stays
+at 30k; the remaining error is tracking (gaze, mouth shapes), not training length. On the upper-body capture,
+capture-side variants (SAM 2.1 Large and ViTMatte-B, no tracker smoothing, the Mip filter) were all within
+noise at 6k steps, and per-frame camera refinement was worse (face PSNR 25.5 vs 27.8 dB).
+
+## Earlier browser capture
+
 The tables below were measured with the earlier browser capture (since replaced by likeness-capture), on an Apple
 M5 Pro (48 GB). Every tenth frame of a dataset is held out; held-out frames are
 unseen combinations of expression and head pose. PSNR and SSIM are computed on the full 512×512 frame

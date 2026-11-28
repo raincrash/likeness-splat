@@ -82,11 +82,11 @@ renderer.setAnimationLoop(() => { head.update(); renderer.render(scene, camera);
 
 ## Results
 
-Held-out frames, 30k steps, Apple M5 Pro:
+Held-out frames (INSTA 60k steps, upper-body 30k), Apple M5 Pro:
 
 | Dataset | Held out | PSNR ↑ | SSIM ↑ | LPIPS ↓ | Face PSNR ↑ | Face LPIPS ↓ |
 |---|---|---|---|---|---|---|
-| INSTA `person_0004` | last 350 frames (paper protocol) | 24.54 | 0.896 | 0.113 | 30.96 | 0.088 |
+| INSTA `person_0004` | last 350 frames (paper protocol) | 24.60 | 0.896 | 0.113 | 31.01 | 0.086 |
 | Upper-body video (in the wild) | 30 frames across the clip | 31.46 | 0.946 | 0.040 | 27.67 | 0.076 |
 
 <p align="center">
