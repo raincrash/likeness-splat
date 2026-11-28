@@ -8,14 +8,14 @@ video source.
 
 ```mermaid
 flowchart LR
-  subgraph capture["Capture (browser)"]
-    src["webcam, video file,<br/>image sequence, synthetic"] --> trk["likeness tracking<br/>weights, pose, identity"]
+  subgraph capture["Capture (likeness-capture, Python)"]
+    src["video, webcam recording,<br/>image sequence"] --> trk["likeness tracking (ported)<br/>weights, pose, identity"]
     trk --> pnp["PnP camera<br/>refinement"]
-    src --> mask["mask<br/>(alpha or segmenter)"]
+    src --> mask["mask + alpha<br/>(SAM 2.1, ViTMatte)"]
   end
   pnp & mask --> ds[("dataset<br/>frames + cameras + weights")]
   subgraph train["Train (Apple GPU)"]
-    ds --> fit["pose mesh, place Gaussians,<br/>rasterise (metalsplat), L1 + D-SSIM"]
+    ds --> fit["pose mesh, place Gaussians,<br/>rasterise (metalsplat), L1 + D-SSIM + LPIPS"]
   end
   fit --> file[(".lsplat avatar")]
   subgraph view["View (browser)"]
@@ -53,8 +53,10 @@ written by the Python tests checks that the viewer places every Gaussian where t
 ## Capture
 
 A dataset is a folder of 512×512 RGBA frames (alpha is the head's mask) and a `frames.json` with each frame's
-pinhole camera (OpenCV convention) and its 57 ICT expression weights. See [Training](training.md) for the
-format and the ways to make one.
+pinhole camera (OpenCV convention) and its 57 ICT expression weights. Real footage is captured with
+[likeness-capture](https://github.com/raincrash/likeness-capture), which runs likeness's tracker and the fits
+below (ported to Python and checked against this TypeScript to about 1e-6); `synthetic.html` makes the
+ground-truth reference set. See [Training](training.md).
 
 **Tracked capture.** likeness tracks each frame for expression weights, head pose and the face's identity
 shape. Two things matter for training:
@@ -75,8 +77,10 @@ shape. Two things matter for training:
   truth) but didn't improve the trained avatar, so it's off by default; capture and viewer must use the same
   setting.
 
-The focal length comes from an assumed field of view (65° for webcams) or the dataset's own intrinsics, which
-matters for research datasets cropped from long-lens footage.
+The viewer reuses the PnP and expression fits for its live refit, so they stay in `src/` here.
+
+The focal length comes from the capture: likeness-capture estimates it from the face over the clip (and warns
+when the footage can't pin it down, as with long lenses), or takes the field of view you pass.
 
 ## Training
 

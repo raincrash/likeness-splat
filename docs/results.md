@@ -1,6 +1,7 @@
 # Results
 
-Measured on an Apple M5 Pro (48 GB). Every tenth frame of a dataset is held out; held-out frames are
+The tables below were measured with the earlier browser capture (since replaced by likeness-capture), on an Apple
+M5 Pro (48 GB). Every tenth frame of a dataset is held out; held-out frames are
 unseen combinations of expression and head pose. PSNR and SSIM are computed on the full 512×512 frame
 over black.
 
@@ -9,7 +10,7 @@ over black.
 | Avatar | Gaussians | Training | Held-out PSNR | SSIM |
 |---|---|---|---|---|
 | Real: INSTA `person_0004`, tracked by likeness (best) | 299k | 30000 steps, 44 min | **27.16 dB** | **0.922** |
-| Real: same, default 6000 steps | 89k | 7 min | 26.6 dB | 0.917 |
+| Real: same, `--quick` (6000 steps) | 89k | 7 min | 26.6 dB | 0.917 |
 | Synthetic, ground-truth cameras and weights | 89k | 6000 steps, 125 s | 34.3 dB | 0.985 |
 
 The best INSTA avatar scores LPIPS-VGG 0.083 and 26.4 dB at 2× zoom.
@@ -119,10 +120,12 @@ Renders are shown for non-commercial research; INSTA's frames and the trained av
 ## Reproducing
 
 ```bash
-# synthetic: capture.html -> Synthetic dataset -> Capture, then
+# synthetic: synthetic.html -> Capture, then
 cd trainer && uv run likeness-splat-train ../data/synthetic --out ../runs/synthetic
-# real: capture with captureFromImages() (see training.md), then
-uv run likeness-splat-train ../data/<subject> --out ../runs/<subject> --iters 30000 --max-gaussians 300000
+# real: capture with likeness-capture (see training.md), then
+uv run likeness-splat-train ../data/<subject> --out ../runs/<subject>
 ```
 
-Scores vary by a few tenths of a dB between runs.
+Scores vary by a few tenths of a dB between runs. The real-data results above were measured with the earlier
+browser capture (since replaced by likeness-capture), which held out every tenth frame and scored against its
+own masks; new captures use a fixed held-out set scored inside the face (see [Training](training.md)).

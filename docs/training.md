@@ -8,51 +8,37 @@ downloaded into the torch cache on first use; `--lpips-weight 0` avoids it.
 
 ## 1. Capture a dataset
 
-Run `npm run dev` and open http://localhost:5173/capture.html. Datasets are written to `data/<name>/`
-(git-ignored).
+Real footage goes through [likeness-capture](https://github.com/raincrash/likeness-capture), cloned next to this
+repo (the trainer imports it). It writes the dataset this trainer reads:
 
-### From a video or the webcam
+```bash
+cd ../likeness-capture
+uv run likeness-capture run ~/Movies/me.mp4 --out ../likeness-splat/data/me          # a video
+uv run likeness-capture run frames/ --out ../likeness-splat/data/subject --hfov 12.34   # an image sequence
+```
 
-Under **From a video**, choose a video file or press **Record webcam** (90 s).
-
-- 1–2 minutes of a single face, starting with about two seconds of a relaxed, neutral face: likeness
+- 1–2 minutes of a single face, starting with about two seconds of a relaxed, neutral face: the tracker
   calibrates on it.
 - Turn the head (about ±40° left and right, some up and down), talk, and make expressions.
 - Even, diffuse light. The avatar keeps the capture's lighting.
+- The face doesn't need to fill the frame: upper-body footage is cropped to the head. Pass `--hfov` when you
+  know the field of view (long lenses can't be estimated from the face).
 
-Each frame is tracked, cropped square around the face, masked to hair and skin with MediaPipe's selfie
-segmenter, and given a PnP-refined camera. Capture assumes a webcam-like 65° horizontal field of view.
-
-### From an image sequence
-
-For a research dataset's frames, with the background already removed: `captureFromImages()` in
-[`src/captureImages.ts`](../src/captureImages.ts) tracks square, face-centred RGBA frames and uses their
-alpha as the mask. Pass the sequence's true field of view and principal point: datasets are often cropped from
-long-lens footage, where a 65° assumption would be badly wrong.
-
-```ts
-import { LikenessTracker } from "likeness";
-import { captureFromImages } from "./src/captureImages";
-import { FAITHFUL_DRIVE } from "./src/tracking";
-
-const tracker = await LikenessTracker.create({
-  worker: false,                 // process() runs on the main thread
-  hfov: 12.34,                   // the sequence's horizontal field of view, degrees
-  options: { ...FAITHFUL_DRIVE, smoothing: 0.1 },
-});
-const frames = names.map((name) => ({ name, load: async () => createImageBitmap(await (await fetch(dir + name)).blob()) }));
-await captureFromImages(frames, tracker, { dataset: "subject", principal: [cx, cy] });
-```
-
-Pass `reference` to use 512×512 source frames in place instead of writing copies.
+Each frame gets a SAM 2.1 mask, a ViTMatte alpha for the hair, a face-fit camera and ICT expression weights,
+and is cropped square around the face. likeness-capture's README has the details.
 
 Check the dataset's licence before training on it or sharing results. Many research datasets allow
 non-commercial research only and don't allow redistributing the data or models derived from it.
 
 ### Synthetic
 
-Under **Synthetic dataset**, press **Capture**. likeness's built-in head is rendered with random expressions
-and head poses, with exact ground-truth cameras and weights. It's the reference for checking the pipeline.
+Run `npm run dev`, open http://localhost:5173/synthetic.html and press **Capture**. likeness's built-in head is
+rendered with random expressions and head poses, with exact ground-truth cameras and weights, into
+`data/<name>/` (git-ignored). It's the reference for checking the trainer: any gap between it and a real
+capture is down to the capture.
+
+Working on likeness-capture at the same time? Point the trainer at your checkout with
+`uv pip install -e ../../likeness-capture` in `trainer/` (until the next `uv sync`).
 
 ## 2. Train
 
@@ -61,20 +47,37 @@ cd trainer
 uv run likeness-splat-train ../data/me --out ../runs/me
 ```
 
-About 7 minutes for 6000 steps (about 90k Gaussians after densification; 2 minutes with `--lpips-weight 0`).
-For the best quality use `--iters 30000 --max-gaussians 300000` (about 300k Gaussians, 45 minutes). The trainer prints held-out PSNR and SSIM (every tenth frame is held out) and writes:
+The defaults are the best-quality recipe: 30000 steps and up to 300k Gaussians, 45–60 minutes depending on the number of frames. `--quick`
+trains a preview in about 7 minutes (6000 steps, 200k budget, about 90k used). The trainer prints held-out PSNR and SSIM
+and writes:
 
 | File | |
 |---|---|
 | `avatar.lsplat` | The avatar, for the viewer |
 | `test-previews.png` | Held-out frames: ground truth next to the render |
-| `metrics.json` | Scores (PSNR, SSIM, LPIPS-VGG, PSNR around the mouth and at 2× zoom), Gaussian count, timings and the loss history |
+| `metrics.json` | Scores (PSNR, SSIM, LPIPS-VGG, PSNR around the mouth and at 2× zoom), the held-out face scores (`face`), Gaussian count, timings and the loss history |
+
+### Held-out scores
+
+likeness-capture holds out a fixed set of source frames (30 by default, spread over the clip, with 0.2 s
+on either side that training can't use) and writes a face region for each (`eval/`). The trainer renders those
+frames and scores them inside the face, against the source pixels. The region comes from the face landmarks,
+not from the capture's masks, so captures of the same video made with different settings are scored on the
+same frames and the same region. Compare runs with:
+
+```bash
+uv run likeness-splat-compare ../runs/a ../runs/b
+```
+
+The plain `PSNR`/`SSIM` line is scored against each capture's own alpha, so it is only comparable between runs
+on the same dataset.
 
 ### Options
 
 | Flag | Default | |
 |---|---|---|
-| `--iters` | 6000 | Training steps |
+| `--iters` | 30000 | Training steps |
+| `--quick` | | Preview recipe: 6000 steps, 200k budget (about 90k used) |
 | `--per-tri` | 1 | Gaussians per bound triangle |
 | `--parts` | the parts likeness renders | ICT mesh parts to bind Gaussians to |
 | `--view-dependent` | on | Degree-1 view-dependent colour |
@@ -83,14 +86,15 @@ For the best quality use `--iters 30000 --max-gaussians 300000` (about 300k Gaus
 | `--refine-cameras` | off | Per-frame camera corrections |
 | `--densify` | on | Adaptive density control (split, clone, prune), keeping each Gaussian bound to its triangle |
 | `--densify-top` | 0.1 | Fraction of visible Gaussians split or cloned per round |
-| `--max-gaussians` | 200000 | Densification budget |
+| `--max-gaussians` | 300000 | Densification budget |
 | `--lpips-weight` | 0.1 | LPIPS-VGG perceptual loss on the head's box, ramped in after 30% of training (0 disables it) |
 | `--lpips-res` | 512 | Longest side of the crop the perceptual loss sees; 256 is about 2× faster but loses most of the perceptual gain |
 | `--dynamic-color` | on | Expression-dependent colour (wrinkles, fold shadows, mouth interior) |
 | `--mip-filter` | off | Mip-Splatting 3D smoothing filter; helps captures from close, wide cameras more than long-lens ones |
 | `--mouth-weight` | 0 | Extra L1 weight around the mouth |
 | `--eval-data` | | Score on another dataset's held-out frames |
-| `--ict` | `public/likeness/ict` | The ICT model files (copied from likeness by `npm run assets`) |
+| `--ict` | likeness-capture's bundled files | The ICT model files |
+| `--dump-test` | | Write each held-out frame's render here |
 
 ## 3. Drive it
 
@@ -101,7 +105,8 @@ file** or **Demo performer**.
 
 ## Dataset format
 
-`data/<name>/frames.json` ([`src/dataset.ts`](../src/dataset.ts)), plus one RGBA PNG per frame:
+`data/<name>/frames.json` ([`src/dataset.ts`](../src/dataset.ts)), plus one RGBA PNG per frame. likeness-capture
+also writes `source_index` per frame and `eval/` (held-out face regions); the trainer uses them when present.
 
 ```jsonc
 {
