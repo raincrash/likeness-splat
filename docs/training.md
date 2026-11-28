@@ -2,10 +2,17 @@
 
 Training needs an Apple-silicon Mac (the rasteriser runs on the GPU through Metal) and
 [uv](https://docs.astral.sh/uv/). The first run installs the trainer's Python environment, including
-PyTorch and [metalsplat](https://github.com/tchauffi/metalsplat) pinned to a reviewed commit. The perceptual
-loss uses [LPIPS](https://github.com/richzhang/PerceptualSimilarity), whose VGG-16 backbone (about 530 MB) is
-downloaded into the torch cache on first use. It's also the held-out LPIPS metric, so it's loaded even with
-`--lpips-weight 0`.
+PyTorch, [metalsplat](https://github.com/tchauffi/metalsplat) and
+[likeness-metrics](https://github.com/raincrash/likeness-metrics), each pinned to a reviewed commit. Every score
+the trainer reports comes from likeness-metrics, and its LPIPS-VGG is also the perceptual loss. Its weights
+(VGG-16, about 530 MB, and the LPIPS layers) are fetched once, after accepting their licences:
+
+```bash
+uv run likeness-metrics weights fetch vgg16 lpips-vgg
+```
+
+If VGG-16 is already in your torch cache, add `--from ~/.cache/torch/hub/checkpoints/vgg16-397923af.pth`
+to copy it instead. Without them the trainer stops unless run with `--lpips-weight 0`, which then skips the LPIPS score.
 
 ## 1. Capture a dataset
 
@@ -64,11 +71,15 @@ likeness-capture holds out a fixed set of source frames (30 by default, spread o
 on either side that training can't use) and writes a face region for each (`eval/`). The trainer renders those
 frames and scores them inside the face, against the source pixels. The region comes from the face landmarks,
 not from the capture's masks, so captures of the same video made with different settings are scored on the
-same frames and the same region. Compare runs with:
+same frames and the same region. `metrics.json` stores 95% bootstrap intervals with each face mean. Compare
+runs with:
 
 ```bash
 uv run likeness-splat-compare ../runs/a ../runs/b
 ```
+
+The last column is each run's face PSNR minus the first run's, on the same frames, with a paired-bootstrap
+interval and p-value.
 
 The plain `PSNR`/`SSIM` line is scored against each capture's own alpha, so it is only comparable between runs
 on the same dataset.

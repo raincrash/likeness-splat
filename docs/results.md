@@ -6,9 +6,13 @@ Held-out scores (full 512 px frame on black, and inside the face landmarks' hull
 
 | Dataset | Steps | Gaussians | PSNR | SSIM | LPIPS | Face PSNR | Face SSIM | Face LPIPS |
 |---|---|---|---|---|---|---|---|---|
-| INSTA `person_0004`, last 350 frames held out | 30k | 299k | 24.54 | 0.896 | 0.113 | 30.96 | 0.868 | 0.088 |
-| same | 60k | 399k | 24.60 | 0.896 | 0.113 | 31.01 | 0.869 | 0.086 |
-| Upper-body video (90 s), 30 frames held out | 30k | 300k | 31.46 | 0.946 | 0.040 | 27.67 | 0.864 | 0.076 |
+| INSTA `person_0004`, last 350 frames held out | 30k | 299k | 24.54 | 0.896 | 0.113 | 30.95 | 0.867 | 0.088 |
+| same | 60k | 399k | 24.60 | 0.895 | 0.113 | 31.00 | 0.868 | 0.086 |
+| Upper-body video (90 s), 30 frames held out | 30k | 300k | 31.46 | 0.946 | 0.040 | 27.67 | 0.863 | 0.076 |
+
+Scores are computed with [likeness-metrics](https://github.com/raincrash/likeness-metrics) (PSNR, SSIM,
+LPIPS-VGG). Face PSNR 95% bootstrap intervals over the held-out frames: INSTA 60k 30.81–31.18 dB,
+upper-body 26.98–28.31 dB (30 frames, so wider).
 
 Doubling training to 60k steps changes the scores by about seed-to-seed noise (±0.05 dB), so the default stays
 at 30k; the remaining error is tracking (gaze, mouth shapes), not training length. On the upper-body capture,

@@ -14,7 +14,6 @@ import argparse
 import json
 import math
 import time
-import warnings
 from pathlib import Path
 
 import numpy as np
@@ -22,7 +21,8 @@ import torch
 import torch.nn.functional as F
 from metalsplat.camera import Camera
 from metalsplat.filter3d import apply_3d_filter, compute_3d_filter
-from metalsplat.losses import psnr, ssim
+from likeness_metrics import appearance
+from metalsplat.losses import ssim
 from metalsplat.ops.project import project_gaussians
 from metalsplat.ops.rasterize import rasterize_gaussians
 from PIL import Image
@@ -46,6 +46,9 @@ DYN_RANK = 4
 # The mouth interior: seen rarely (only with the mouth open), so it gets no view dependence, smaller
 # Gaussians, and extra weight in the loss around the mouth.
 MOUTH_INTERIOR = ["mouth_socket", "gums_tongue", "teeth"]
+
+# PSNR of an exact copy is capped here so means stay finite (the cap likeness-metrics' protocols use).
+MAX_DB = 100.0
 
 
 
@@ -213,26 +216,38 @@ def target_image(frame: Frame, background: torch.Tensor) -> torch.Tensor:
     return rgb * a + background * (1 - a)
 
 
-def load_lpips(device: torch.device, required: bool) -> torch.nn.Module | None:
-    """LPIPS-VGG, frozen. None if it can't be loaded and isn't required (it is then only a metric)."""
+def psnr(pred: torch.Tensor, gt: torch.Tensor) -> float:
+    """Full-image PSNR (dB) of (H, W, 3) images in 0..1, from likeness-metrics."""
+    return appearance.psnr(pred, gt, max_db=MAX_DB).item()
+
+
+def lpips_vgg(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+    """LPIPS-VGG distance of two (H, W, 3) images in 0..1 (likeness-metrics; differentiable in ``a``)."""
+    return appearance.lpips(a, b, net="vgg")
+
+
+def lpips_ready(device: torch.device, required: bool) -> bool:
+    """Whether likeness-metrics' LPIPS-VGG weights are fetched (loads them once). Missing weights stop training
+    when the perceptual loss needs them; otherwise LPIPS is only a metric and is skipped."""
+    from likeness_metrics.judges.lpips import load  # noqa: PLC0415 (loads the weights)
+
     try:
-        import lpips  # noqa: PLC0415 (heavy import)
-        with warnings.catch_warnings():  # lpips's torchvision call warns that `pretrained` is deprecated
-            warnings.filterwarnings("ignore", category=UserWarning, module="torchvision")
-            net = lpips.LPIPS(net="vgg", verbose=False).to(device).eval()
-    except Exception:  # noqa: BLE001
+        load("vgg", device, torch.float32)
+    except FileNotFoundError as e:
         if required:
-            raise
-        return None
-    for p in net.parameters():
-        p.requires_grad_(False)
-    return net
+            raise SystemExit(f"{e}\n(the LPIPS-VGG loss needs it: run: likeness-metrics weights fetch vgg16 "
+                             "lpips-vgg, or train with --lpips-weight 0)") from None
+        print(f"LPIPS skipped: {e}", flush=True)
+        return False
+    return True
 
 
 def evaluate(avatar: Avatar, ict, base: torch.Tensor, btris: torch.Tensor, test: list[Frame], width: int, height: int,
-             filt: torch.Tensor | None, corrected, dyn_z, mouth_verts: torch.Tensor, lpips_net: torch.nn.Module | None,
+             filt: torch.Tensor | None, corrected, dyn_z, mouth_verts: torch.Tensor, with_lpips: bool,
              regions: dict, dump_test: str | None, device: torch.device) -> dict:
-    """Scores the avatar on held-out frames (unseen expression + pose combinations), rendered on black."""
+    """Scores the avatar on held-out frames (unseen expression + pose combinations), rendered on black.
+
+    Every number is computed by likeness-metrics (appearance.psnr / ssim / lpips)."""
     black = torch.zeros(3, device=device)
     scores, ssims, mouth_scores, zoom_scores, lpips_scores = [], [], [], [], []
     previews, face_rows = [], []
@@ -246,27 +261,20 @@ def evaluate(avatar: Avatar, ict, base: torch.Tensor, btris: torch.Tensor, test:
             if dump_test:
                 Path(dump_test).mkdir(parents=True, exist_ok=True)
                 Image.fromarray((pred.cpu().numpy() * 255).round().astype(np.uint8)).save(Path(dump_test) / frame.file)
-            scores.append(psnr(pred, gt).item())
+            scores.append(psnr(pred, gt))
             if frame.file in regions:
+                # Scored on the source pixels inside the face region; LPIPS on the face's box (likeness-capture).
                 face, source_index = regions[frame.file]
                 gt_rgb = frame.image[..., :3].float() / 255
-                row = {"file": frame.file, "source_index": source_index,
-                       **face_scores(pred.cpu().numpy(), gt_rgb.cpu().numpy(), face)}
-                if lpips_net is not None and face.any():  # an empty face region has no box to score
-                    # LPIPS on the face's bounding box, everything outside the face region set to black in both.
-                    ys, xs = np.nonzero(face)
-                    m = torch.from_numpy(face).to(device)[..., None].float()
-                    box = (slice(ys.min(), ys.max() + 1), slice(xs.min(), xs.max() + 1))
-                    a, b = (pred * m)[box].permute(2, 0, 1)[None], (gt_rgb * m)[box].permute(2, 0, 1)[None]
-                    row["lpips"] = lpips_net(a, b, normalize=True).item()
-                face_rows.append(row)
-            ssims.append(ssim(pred, gt).item())
-            if lpips_net is not None:
-                lpips_scores.append(lpips_net(pred.permute(2, 0, 1)[None], gt.permute(2, 0, 1)[None], normalize=True).item())
+                face_rows.append({"file": frame.file, "source_index": source_index,
+                                  **face_scores(pred, gt_rgb, face, lpips="vgg" if with_lpips else None)})
+            ssims.append(appearance.ssim(pred, gt).item())
+            if with_lpips:
+                lpips_scores.append(lpips_vgg(pred, gt).item())
             box = mouth_box(verts, mouth_verts, frame, frame.R_wc, frame.t_wc, width, height)
             if box:
                 x0, y0, x1, y1 = box
-                mouth_scores.append(psnr(pred[y0:y1, x0:x1], gt[y0:y1, x0:x1]).item())
+                mouth_scores.append(psnr(pred[y0:y1, x0:x1], gt[y0:y1, x0:x1]))
             if i < 40:
                 # Shown larger than captured: render at 2x and compare with the upscaled frame. Detail finer
                 # than the training cameras resolved shows up here as speckle (Mip-Splatting's zoom-in test).
@@ -275,7 +283,7 @@ def evaluate(avatar: Avatar, ict, base: torch.Tensor, btris: torch.Tensor, test:
                 pred2 = render(avatar, verts, btris, z, width * 2, height * 2, black, filter3d=filt,
                                z=dyn_z(w_eval)).clamp(0, 1)
                 gt2 = F.interpolate(gt.permute(2, 0, 1)[None], scale_factor=2, mode="bicubic", align_corners=False)
-                zoom_scores.append(psnr(pred2, gt2[0].permute(1, 2, 0).clamp(0, 1)).item())
+                zoom_scores.append(psnr(pred2, gt2[0].permute(1, 2, 0).clamp(0, 1)))
             if i < 6:
                 previews.append(torch.cat([gt, pred], dim=1))
     return {"psnr": scores, "ssim": ssims, "mouth": mouth_scores, "zoom": zoom_scores, "lpips": lpips_scores,
@@ -402,9 +410,9 @@ def main() -> None:
     def dyn_z(w: torch.Tensor) -> torch.Tensor | None:
         return dyn_map @ w if dyn_map is not None else None
 
-    # LPIPS-VGG, loaded once: the perceptual loss (if weighted) and an evaluation metric.
-    lpips_net = load_lpips(device, required=args.lpips_weight > 0)
-    lpips_fn = lpips_net if args.lpips_weight > 0 else None
+    # LPIPS-VGG (likeness-metrics): the perceptual loss (if weighted) and an evaluation metric.
+    with_lpips = lpips_ready(device, required=args.lpips_weight > 0)
+    lpips_loss = with_lpips and args.lpips_weight > 0
 
     opt = torch.optim.Adam([
         *([{"params": [cams.w], "lr": 2e-4}, {"params": [cams.t], "lr": 5e-5}] if cams else []),
@@ -453,7 +461,7 @@ def main() -> None:
         gt = target_image(frame, bg)
         l1 = (pred - gt).abs().mean()
         loss = 0.8 * l1 + 0.2 * (1 - ssim(pred, gt))
-        if lpips_fn is not None and it > 0.3 * args.iters:
+        if lpips_loss and it > 0.3 * args.iters:
             # Perceptual loss on the head's box (LPIPS-VGG), ramped in over 10% of training.
             ramp = min(1.0, (it - 0.3 * args.iters) / (0.1 * args.iters))
             ys, xs = torch.nonzero(frame.image[..., 3] > 0, as_tuple=True)
@@ -466,7 +474,7 @@ def main() -> None:
                     s_ = args.lpips_res / side
                     a = F.interpolate(a, scale_factor=s_, mode="bilinear", align_corners=False, antialias=True)
                     b = F.interpolate(b, scale_factor=s_, mode="bilinear", align_corners=False, antialias=True)
-                loss = loss + ramp * args.lpips_weight * lpips_fn(a, b, normalize=True).mean()
+                loss = loss + ramp * args.lpips_weight * lpips_vgg(a[0].permute(1, 2, 0), b[0].permute(1, 2, 0))
         if dynamic:
             loss = loss + 1e-4 * avatar.dyn.square().sum(dim=(1, 2)).mean()
         if args.mouth_weight > 0:
@@ -503,7 +511,7 @@ def main() -> None:
             filt = smoothing_filter(avatar, base, btris, train, data.width, data.height)
         if it % args.log_every == 0 or it == args.iters:
             with torch.no_grad():
-                p = psnr(pred.clamp(0, 1), gt).item()
+                p = psnr(pred.clamp(0, 1), gt)
             el = time.time() - t_train
             history.append({"iter": it, "loss": loss.item(), "psnr": p, "seconds": el})
             print(f"iter {it:6d}  loss {loss.item():.4f}  psnr {p:5.2f} dB  {el / it * 1000:.0f} ms/iter", flush=True)
@@ -511,7 +519,7 @@ def main() -> None:
     # Held-out frames from likeness-capture come with a face region (eval/), scored on the source pixels.
     regions = face_regions(Path(args.eval_data or args.data))
     ev = evaluate(avatar, ict, base, btris, test, data.width, data.height, filt, corrected, dyn_z, mouth_verts,
-                  lpips_net, regions, args.dump_test, device)
+                  with_lpips, regions, args.dump_test, device)
     scores, ssims, mouth_scores, zoom_scores, lpips_scores = (
         ev["psnr"], ev["ssim"], ev["mouth"], ev["zoom"], ev["lpips"])
     previews, face_rows = ev["previews"], ev["face_rows"]

@@ -86,8 +86,10 @@ Held-out frames (INSTA 60k steps, upper-body 30k), Apple M5 Pro:
 
 | Dataset | Held out | PSNR ↑ | SSIM ↑ | LPIPS ↓ | Face PSNR ↑ | Face LPIPS ↓ |
 |---|---|---|---|---|---|---|
-| INSTA `person_0004` | last 350 frames (paper protocol) | 24.60 | 0.896 | 0.113 | 31.01 | 0.086 |
+| INSTA `person_0004` | last 350 frames (paper protocol) | 24.60 | 0.895 | 0.113 | 31.00 | 0.086 |
 | Upper-body video (in the wild) | 30 frames across the clip | 31.46 | 0.946 | 0.040 | 27.67 | 0.076 |
+
+Scored with [likeness-metrics](https://github.com/raincrash/likeness-metrics).
 
 <p align="center">
   <img src="docs/images/upper-body-held-out.jpg" width="100%" alt="Four held-out frames of an upper-body video (top) and the avatar's renders (bottom)" />
