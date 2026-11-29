@@ -18,7 +18,10 @@ def main() -> None:
     args = ap.parse_args()
     results = {}
     for run in args.runs:
-        metrics = json.loads((run / "metrics.json").read_text())
+        path = run / "metrics.json"
+        if not path.is_file():
+            raise SystemExit(f"{run}: no metrics.json; is it a finished likeness-splat-train --out folder?")
+        metrics = json.loads(path.read_text())
         if "face" not in metrics:
             raise SystemExit(f"{run}: no held-out face scores; capture with likeness-capture (holdout > 0)")
         results[str(run)] = metrics["face"]
