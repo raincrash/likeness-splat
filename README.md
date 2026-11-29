@@ -31,7 +31,7 @@
 
 ## Make an avatar
 
-Needs an Apple-silicon Mac, [uv](https://docs.astral.sh/uv/), ffmpeg and Node 16+.
+Needs an Apple-silicon Mac, [uv](https://docs.astral.sh/uv/), ffmpeg and Node 18+.
 
 ```bash
 git clone https://github.com/raincrash/likeness-capture
